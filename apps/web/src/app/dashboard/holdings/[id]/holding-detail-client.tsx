@@ -7,7 +7,12 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ArrowLeft, LineChart, ReceiptText } from "lucide-react";
 import type { ReactNode } from "react";
-import { DisplayAmount, HideAmountsButton, Money } from "@/components/amounts";
+import {
+  DisplayAmount,
+  HideAmountsButton,
+  Money,
+  useAmountFormatters,
+} from "@/components/amounts";
 import { MissingHolding } from "@/components/dashboard-states";
 import { InstrumentMark } from "@/components/instrument-mark";
 import { NpsDetailsSections } from "@/components/nps-details-sections";
@@ -19,6 +24,7 @@ import {
   PortfolioContentSkeleton,
   RailStat,
   StatRail,
+  toneClass,
   toneOf,
 } from "@/components/portfolio-ui";
 import { Badge } from "@/components/ui/badge";
@@ -41,6 +47,7 @@ import {
   numberOrUndefined,
   qualityLabel,
 } from "@/lib/format";
+import { useHoldingsNavigation } from "@/components/holdings-navigation";
 import { positionKeyFromHoldingPathname } from "@/lib/holding-route";
 import { ConvexSessionGate } from "../../../convex-provider";
 import { ConvexQueryBoundary } from "@/components/convex-query-boundary";
@@ -50,14 +57,15 @@ type HoldingDetail = FunctionReturnType<typeof api.portfolio.holdingDetail>;
 export function HoldingDetailClient() {
   const pathname = usePathname();
   const positionKey = positionKeyFromHoldingPathname(pathname);
+  const { pageOrigin } = useHoldingsNavigation();
 
   return (
     <PageShell>
       <div className="mb-6 flex items-center justify-between gap-4">
         <Button variant="ghost" size="sm" asChild className="-ml-2.5">
-          <Link href="/holdings">
+          <Link href={pageOrigin.href}>
             <ArrowLeft className="size-4" aria-hidden="true" />
-            Holdings
+            {pageOrigin.label}
           </Link>
         </Button>
         <HideAmountsButton />
@@ -127,7 +135,9 @@ function HoldingData({ positionKey }: { positionKey: string }) {
             {holding.symbol ?? holding.instrumentName}
           </h1>
           <p className="mt-1 text-sm text-muted-foreground">
-            {holding.symbol ? `${holding.instrumentName} · ` : ""}
+            {holding.symbol && holding.symbol !== holding.instrumentName
+              ? `${holding.instrumentName} · `
+              : ""}
             {holding.accountName}
           </p>
           <div className="mt-3 flex flex-wrap items-center gap-2">
@@ -176,10 +186,12 @@ function HoldingFallback({ children }: { children: ReactNode }) {
 }
 
 function HoldingContent({ data }: { data: NonNullable<HoldingDetail> }) {
+  const { formatUnitPrice } = useAmountFormatters();
   const { holding } = data;
   if (!holding) return null;
 
   const pnlAmount = Number(holding.pnlAmount ?? 0);
+  const canReportSales = !data.npsDetails && !holding.manualPolicyId;
   const emptyTransactions = transactionEmptyState(
     Boolean(data.npsDetails),
     holding.xirrDataQuality,
@@ -259,7 +271,7 @@ function HoldingContent({ data }: { data: NonNullable<HoldingDetail> }) {
         </Panel>
 
         <Panel title="Position facts">
-          <dl className="divide-y divide-hairline text-sm">
+          <dl className="divide-y divide-border/70 text-sm">
             {holding.manualPolicyId ? null : (
               <Fact label="Quantity" value={formatQuantity(holding.quantity)} />
             )}
@@ -288,81 +300,88 @@ function HoldingContent({ data }: { data: NonNullable<HoldingDetail> }) {
         </Panel>
       </section>
 
-      <section className="mt-8">
-        <h2 className="text-[0.82rem] font-semibold">Realized sales</h2>
-        <p className="mt-1 text-xs text-muted-foreground">
-          Reported sale proceeds, cost basis and realized gain or loss in the
-          statement currency. Each row is a sold acquisition lot. Sale dates are
-          separate from holding snapshot dates.
-        </p>
-        {data.sales.length === 0 ? (
-          <p className="mt-3 text-sm text-muted-foreground">
-            No reported sale details are available.{" "}
-            {holding.isCurrent
-              ? "Holding values come from the latest snapshot."
-              : "The values above are from the last observed holding snapshot and do not establish sale proceeds or realized gains."}
-          </p>
-        ) : (
-          <div className="mt-3 overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Sold</TableHead>
-                  <TableHead>Acquired</TableHead>
-                  <TableHead>Execution / lot</TableHead>
-                  <TableHead className="text-right">Quantity</TableHead>
-                  <TableHead className="text-right">Proceeds</TableHead>
-                  <TableHead className="text-right">Cost basis</TableHead>
-                  <TableHead className="text-right">
-                    Realized gain or loss
-                  </TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
-                {data.sales.map((sale) => (
-                  <TableRow key={sale.id}>
-                    <TableCell className="number whitespace-nowrap">
-                      {formatDate(sale.saleDate)}
-                    </TableCell>
-                    <TableCell className="number whitespace-nowrap">
-                      {sale.acquisitionDate
-                        ? formatDate(sale.acquisitionDate)
-                        : "Not reported"}
-                    </TableCell>
-                    <TableCell>
-                      {[sale.executionId, sale.lotId]
-                        .filter(Boolean)
-                        .join(" / ") || "Not reported"}
-                    </TableCell>
-                    <TableCell className="number text-right">
-                      {formatQuantity(sale.quantity)}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Money
-                        value={Number(sale.proceeds)}
-                        currency={sale.currency}
-                      />
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Money
-                        value={Number(sale.costBasis)}
-                        currency={sale.currency}
-                      />
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <Money
-                        value={Number(sale.realizedPnl)}
-                        currency={sale.currency}
-                        signed
-                      />
-                    </TableCell>
-                  </TableRow>
-                ))}
-              </TableBody>
-            </Table>
-          </div>
-        )}
-      </section>
+      {canReportSales || data.sales.length > 0 ? (
+        <section className="mt-8">
+          <h2 className="text-[0.82rem] font-semibold">Realized sales</h2>
+          {data.sales.length === 0 ? (
+            <p className="mt-3 text-sm text-muted-foreground">
+              No reported sale details are available.{" "}
+              {holding.isCurrent
+                ? "Holding values come from the latest snapshot."
+                : "The values above are from the last observed holding snapshot and do not establish sale proceeds or realized gains."}
+            </p>
+          ) : (
+            <>
+              <p className="mt-1 text-xs text-muted-foreground">
+                Reported sale proceeds, cost basis and realized gain or loss in
+                the statement currency. Each row is a sold acquisition lot. Sale
+                dates are separate from holding snapshot dates.
+              </p>
+              <div className="mt-3">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Sold</TableHead>
+                      <TableHead>Acquired</TableHead>
+                      <TableHead>Execution / lot</TableHead>
+                      <TableHead className="text-right">Quantity</TableHead>
+                      <TableHead className="text-right">Proceeds</TableHead>
+                      <TableHead className="text-right">Cost basis</TableHead>
+                      <TableHead className="text-right">
+                        Realized gain or loss
+                      </TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {data.sales.map((sale) => (
+                      <TableRow key={sale.id}>
+                        <TableCell className="number whitespace-nowrap">
+                          {formatDate(sale.saleDate)}
+                        </TableCell>
+                        <TableCell className="number whitespace-nowrap">
+                          {sale.acquisitionDate
+                            ? formatDate(sale.acquisitionDate)
+                            : "Not reported"}
+                        </TableCell>
+                        <TableCell className="whitespace-nowrap">
+                          {[sale.executionId, sale.lotId]
+                            .filter(Boolean)
+                            .join(" · ") || "Not reported"}
+                        </TableCell>
+                        <TableCell className="number text-right">
+                          {formatQuantity(sale.quantity)}
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Money
+                            value={Number(sale.proceeds)}
+                            currency={sale.currency}
+                          />
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Money
+                            value={Number(sale.costBasis)}
+                            currency={sale.currency}
+                          />
+                        </TableCell>
+                        <TableCell className="text-right">
+                          <Money
+                            value={Number(sale.realizedPnl)}
+                            currency={sale.currency}
+                            signed
+                            className={toneClass(
+                              toneOf(Number(sale.realizedPnl)),
+                            )}
+                          />
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </>
+          )}
+        </section>
+      ) : null}
 
       {data.npsDetails ? (
         <NpsDetailsSections
@@ -412,10 +431,12 @@ function HoldingContent({ data }: { data: NonNullable<HoldingDetail> }) {
                       </TableCell>
                       <TableCell className="text-right">
                         {transaction.price != null ? (
-                          <Money
-                            value={Number(transaction.price)}
-                            currency={transaction.currency}
-                          />
+                          <span className="number">
+                            {formatUnitPrice(
+                              Number(transaction.price),
+                              transaction.currency,
+                            )}
+                          </span>
                         ) : (
                           <span className="text-muted-foreground">N/A</span>
                         )}
@@ -431,7 +452,7 @@ function HoldingContent({ data }: { data: NonNullable<HoldingDetail> }) {
                 </TableBody>
               </Table>
             </div>
-            <ul className="mt-3 divide-y divide-hairline border-t border-hairline md:hidden">
+            <ul className="mt-3 divide-y divide-border/70 border-t border-border/70 md:hidden">
               {data.transactions.map((transaction) => (
                 <li
                   key={transaction.id}

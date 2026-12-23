@@ -18,7 +18,7 @@ export interface ManualPolicyInput {
 }
 
 const inputClass =
-  "manual-entry-input h-11 w-full rounded-lg border border-input bg-background px-3 text-sm disabled:opacity-60";
+  "manual-entry-input h-11 w-full rounded-[8px] border border-input bg-background px-3 text-sm disabled:opacity-60";
 
 export function ManualPolicyForm({
   values,
@@ -36,7 +36,7 @@ export function ManualPolicyForm({
   onSave: (values: ManualPolicyInput) => Promise<void>;
 }) {
   const [errors, setErrors] = useState<Record<string, string>>({});
-  const { formatInr } = useAmountFormatters();
+  const { formatSignedCurrency } = useAmountFormatters();
   const inputSchema = canEditNames
     ? manualPolicyInputSchema
     : importedPolicyUpdateInputSchema;
@@ -62,7 +62,9 @@ export function ManualPolicyForm({
         Object.fromEntries(
           result.error.issues.map((issue) => [
             String(issue.path[0]),
-            issue.message,
+            issue.path[0] === "sourceDate"
+              ? "Choose a valid date."
+              : issue.message,
           ]),
         ),
       );
@@ -100,7 +102,7 @@ export function ManualPolicyForm({
           />
         </fieldset>
         <div className="grid gap-5 sm:grid-cols-2">
-          <label className="grid gap-1.5 text-sm">
+          <label className="grid content-start gap-1.5 text-sm">
             <span id="investedAmount-label" className="font-medium">
               Amount paid
             </span>
@@ -127,7 +129,7 @@ export function ManualPolicyForm({
               message={errors.investedAmount}
             />
           </label>
-          <label className="grid gap-1.5 text-sm">
+          <label className="grid content-start gap-1.5 text-sm">
             <span id="currentValue-label" className="font-medium">
               Current value
             </span>
@@ -167,9 +169,9 @@ export function ManualPolicyForm({
         <p className="text-sm text-muted-foreground">
           Gain / loss{" "}
           <span
-            className={`number ml-2 font-medium ${gain === null ? "" : gain >= 0 ? "positive" : "negative"}`}
+            className={`number ml-2 font-medium ${gain ? (gain > 0 ? "positive" : "negative") : ""}`}
           >
-            {gain === null ? "—" : formatInr(gain)}
+            {gain === null ? "—" : formatSignedCurrency(gain)}
           </span>
         </p>
         <Button type="submit" disabled={isBusy}>

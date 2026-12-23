@@ -4,7 +4,7 @@ Returning from a holding should restore the list the user left, including its fi
 
 The web app now remembers one Holdings view in memory when a holding link is opened. Returning from a detail restores its filters and waits for positions to render before restoring scroll. The in-app link still targets `/holdings` directly. Browser history traversal uses the same restoration when returning from a holding.
 
-This view state is separate from the 120-second live-query retention period. It contains filter settings and a scroll offset, not portfolio query results. Navigating outside Holdings and its detail pages discards it. Authentication loss and Clerk identity/session changes also discard it. A direct entry or page reload starts with the default list view.
+This view state is separate from the 120-second live-query retention period. It contains filter settings and a scroll offset, not portfolio query results. It is restored only when the list is reached from a holding that was opened from Holdings, including after a detour from that holding to another page. Any other way into Holdings starts with the default list. Authentication loss and Clerk identity/session changes also discard it. A direct entry or page reload starts with the default list view.
 
 ## Browser checks
 

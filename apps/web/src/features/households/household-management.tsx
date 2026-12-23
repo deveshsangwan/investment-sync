@@ -7,6 +7,8 @@ import { api } from "@investment-sync/backend/api";
 import { useCachedQuery } from "../../app/query-cache-provider";
 import { Panel } from "../../components/portfolio-ui";
 import { Button } from "../../components/ui/button";
+import { formatDate, labelize } from "../../lib/format";
+import { OperationMessage } from "./operation-message";
 import {
   managementInputClass,
   useManagementOperation,
@@ -55,7 +57,9 @@ export function HouseholdManagement({ current }: { current: Current }) {
           portfolio.
         </p>
         {!members ? (
-          <p role="status">Loading members…</p>
+          <p role="status" className="text-sm text-muted-foreground">
+            Loading members…
+          </p>
         ) : (
           <ul className="divide-y divide-border/70">
             {members.map((member) => (
@@ -63,9 +67,7 @@ export function HouseholdManagement({ current }: { current: Current }) {
             ))}
           </ul>
         )}
-        <p role="status" className="mt-3 text-sm">
-          {operation.message}
-        </p>
+        <OperationMessage result={operation.result} className="mt-3" />
       </Panel>
       {current.role === "owner" && <InvitationManagement />}
     </section>
@@ -91,7 +93,7 @@ function MemberRow({ member, current }: { member: Member; current: Current }) {
             {member.userId === current.id ? " (you)" : ""}
           </p>
           <p className="mt-1 text-xs text-muted-foreground">
-            Active · {member.role}
+            Active · {labelize(member.role)}
           </p>
         </div>
         {current.role === "owner" && member.role === "viewer" && (
@@ -177,9 +179,7 @@ function MemberRow({ member, current }: { member: Member; current: Current }) {
           </div>
         </form>
       )}
-      <p role="status" className="mt-2 text-sm">
-        {operation.message}
-      </p>
+      <OperationMessage result={operation.result} className="mt-2" />
     </li>
   );
 }
@@ -207,7 +207,10 @@ function InvitationManagement() {
   const create = useAction(api.actions.householdInvites.create);
   const revoke = useMutation(api.households.revokeInvite);
   const [email, setEmail] = useState("");
-  const [link, setLink] = useState("");
+  const [invitation, setInvitation] = useState<{
+    email: string;
+    link: string;
+  } | null>(null);
   const operation = useManagementOperation();
 
   return (
@@ -221,10 +224,13 @@ function InvitationManagement() {
         className="flex flex-wrap items-end gap-3"
         onSubmit={(event) => {
           event.preventDefault();
-          setLink("");
+          setInvitation(null);
           void operation.run(async () => {
             const result = await create({ email });
-            setLink(`${window.location.origin}/join#invite=${result.token}`);
+            setInvitation({
+              email: email.trim().toLowerCase(),
+              link: `${window.location.origin}/join#invite=${result.token}`,
+            });
           }, "Invitation link created. Share it with the recipient.");
         }}
       >
@@ -243,13 +249,13 @@ function InvitationManagement() {
           Create invitation link
         </Button>
       </form>
-      {link && (
+      {invitation && (
         <div className="mt-4 space-y-2">
           <label className="block text-sm">
             Invitation link
             <input
               readOnly
-              value={link}
+              value={invitation.link}
               className={managementInputClass}
               onFocus={(event) => event.target.select()}
             />
@@ -259,8 +265,9 @@ function InvitationManagement() {
             variant="outline"
             onClick={() =>
               void operation.run(
-                () => navigator.clipboard.writeText(link),
+                () => navigator.clipboard.writeText(invitation.link),
                 "Invitation link copied.",
+                "The link could not be copied. Select it and copy it yourself.",
               )
             }
           >
@@ -268,12 +275,12 @@ function InvitationManagement() {
           </Button>
         </div>
       )}
-      <p role="status" className="my-3 text-sm">
-        {operation.message}
-      </p>
-      <h3 className="text-sm font-medium">Pending invitations</h3>
+      <OperationMessage result={operation.result} className="mt-3" />
+      <h3 className="mt-6 text-sm font-medium">Pending invitations</h3>
       {!pending ? (
-        <p className="mt-2 text-xs">Loading invitations…</p>
+        <p className="mt-2 text-xs text-muted-foreground">
+          Loading invitations…
+        </p>
       ) : pending.length === 0 ? (
         <p className="mt-2 text-xs text-muted-foreground">
           No pending invitations.
@@ -287,8 +294,8 @@ function InvitationManagement() {
             >
               <div className="min-w-0 text-sm">
                 <p className="break-all">{invite.email}</p>
-                <p className="text-xs text-muted-foreground">
-                  Expires {new Date(invite.expiresAt).toLocaleString()}
+                <p className="mt-1 text-xs text-muted-foreground">
+                  Expires {formatDate(invite.expiresAt)}
                 </p>
               </div>
               <Button
@@ -298,7 +305,9 @@ function InvitationManagement() {
                 onClick={() =>
                   void operation.run(async () => {
                     await revoke({ inviteId: invite.id });
-                    setLink("");
+                    setInvitation((shown) =>
+                      shown?.email === invite.email ? null : shown,
+                    );
                   }, "Invitation revoked.")
                 }
               >

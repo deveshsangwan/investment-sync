@@ -11,6 +11,7 @@ import { useEffect, useState } from "react";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { BrandMark } from "@/components/brand-mark";
+import { HouseholdSlotProvider } from "@/components/household-label";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { cn } from "@/lib/utils";
 
@@ -48,6 +49,7 @@ const navItems = [
 export function AppShell({ children }: { children: React.ReactNode }) {
   const pathname = usePathname();
   const [hasScrolled, setHasScrolled] = useState(false);
+  const [householdSlot, setHouseholdSlot] = useState<HTMLElement | null>(null);
 
   useEffect(() => {
     const updateScrollState = () => setHasScrolled(window.scrollY > 0);
@@ -84,7 +86,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 : "bg-background",
             )}
           >
-            <div className="mx-auto flex h-16 max-w-[82rem] items-center gap-8 px-4 sm:px-6 lg:px-10">
+            <div className="mx-auto flex h-16 max-w-[82rem] items-center gap-3 px-4 md:gap-8 sm:px-6 lg:px-10">
               <Brand />
               <nav
                 aria-label="Primary navigation"
@@ -95,11 +97,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     key={item.href}
                     href={item.href}
                     aria-current={item.isActive(pathname) ? "page" : undefined}
-                    style={{
-                      borderBottomColor: item.isActive(pathname)
-                        ? "hsl(var(--foreground))"
-                        : "transparent",
-                    }}
                     className={cn(
                       "flex h-full items-center border-b-2 border-transparent text-sm font-medium text-muted-foreground transition-colors hover:text-foreground",
                       item.isActive(pathname) &&
@@ -110,7 +107,11 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   </Link>
                 ))}
               </nav>
-              <div className="ml-auto flex shrink-0 items-center gap-2">
+              <div
+                ref={setHouseholdSlot}
+                className="flex min-w-0 flex-1 md:justify-end"
+              />
+              <div className="flex shrink-0 items-center gap-2">
                 <ThemeToggle />
                 <UserButton
                   afterSignOutUrl="/"
@@ -127,7 +128,9 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
           </header>
 
-          {children}
+          <HouseholdSlotProvider value={householdSlot}>
+            {children}
+          </HouseholdSlotProvider>
 
           <nav
             aria-label="Mobile navigation"

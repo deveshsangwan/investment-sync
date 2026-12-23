@@ -2,6 +2,9 @@
 
 import { createContext, useContext, useState, type ReactNode } from "react";
 import { usePathname } from "next/navigation";
+import { assetClassLabel } from "@/lib/asset-class-meta";
+
+const assetClassRoutePrefix = "/dashboard/asset-class/";
 
 export type PositionStatus = "current" | "exited" | "all";
 export type SortKey = "value" | "pnl" | "return" | "name";
@@ -16,10 +19,19 @@ export interface HoldingsView {
   scrollY: number;
 }
 
+export interface PageOrigin {
+  href: string;
+  label: string;
+}
+
+const holdingsOrigin: PageOrigin = { href: "/holdings", label: "Holdings" };
+
 interface HoldingsNavigation {
   savedView: HoldingsView | null;
   saveView: (view: HoldingsView) => void;
   isReturningToHoldings: boolean;
+  /** The page the back link on a holding or on manual entry returns to. */
+  pageOrigin: PageOrigin;
 }
 
 const HoldingsNavigationContext = createContext<HoldingsNavigation | null>(
@@ -36,22 +48,30 @@ export function HoldingsNavigationProvider({
   const [route, setRoute] = useState<{
     current: string;
     previous: string | null;
+    origins: Record<string, PageOrigin>;
   }>({
     current: pathname,
     previous: null,
+    origins: {},
   });
 
   // Returning list components need the origin before initializing their filters.
   if (route.current !== pathname) {
-    setRoute({ current: pathname, previous: route.current });
+    // Next updates the address after rendering a link's page, while browser Back
+    // and Forward change it first. Those return to a page that has its origin.
+    const isTraversal = window.location.pathname === pathname;
+    const origin = isTraversal ? null : pageOriginFrom(route.current, pathname);
 
-    if (
-      pathname !== "/holdings" &&
-      !pathname.startsWith("/dashboard/holdings/")
-    ) {
-      saveView(null);
-    }
+    setRoute({
+      current: pathname,
+      previous: route.current,
+      origins: origin
+        ? { ...route.origins, [pathname]: origin }
+        : route.origins,
+    });
   }
+
+  const originOf = (page: string) => route.origins[page] ?? holdingsOrigin;
 
   return (
     <HoldingsNavigationContext.Provider
@@ -60,12 +80,38 @@ export function HoldingsNavigationProvider({
         saveView,
         isReturningToHoldings:
           pathname === "/holdings" &&
-          route.previous?.startsWith("/dashboard/holdings/") === true,
+          route.previous !== null &&
+          isHoldingPage(route.previous) &&
+          originOf(route.previous).href === "/holdings",
+        pageOrigin: originOf(pathname),
       }}
     >
       {children}
     </HoldingsNavigationContext.Provider>
   );
+}
+
+function isHoldingPage(pathname: string) {
+  return pathname.startsWith("/dashboard/holdings/");
+}
+
+/** Side trips return null, so the page keeps the origin it already has. */
+function pageOriginFrom(source: string, destination: string) {
+  if (source === "/holdings") return holdingsOrigin;
+
+  if (source === "/dashboard") return { href: source, label: "Overview" };
+
+  if (source.startsWith(assetClassRoutePrefix)) {
+    const assetClass = source.slice(assetClassRoutePrefix.length);
+
+    return { href: source, label: assetClassLabel(assetClass) };
+  }
+
+  if (destination !== "/holdings/manual") return null;
+
+  if (source === "/uploads") return { href: source, label: "Imports" };
+
+  return isHoldingPage(source) ? { href: source, label: "Holding" } : null;
 }
 
 export function useHoldingsNavigation() {

@@ -1,19 +1,28 @@
 import { useState } from "react";
 import { ConvexError } from "convex/values";
 
+export interface OperationResult {
+  status: "success" | "error";
+  message: string;
+}
+
 export function useManagementOperation() {
   const [isPending, setPending] = useState(false);
-  const [message, setMessage] = useState("");
+  const [result, setResult] = useState<OperationResult | null>(null);
 
-  async function run(operation: () => Promise<unknown>, success: string) {
+  async function run(
+    operation: () => Promise<unknown>,
+    success: string,
+    failure = "This change could not be saved. Refresh your household and try again.",
+  ) {
     setPending(true);
-    setMessage("");
+    setResult(null);
     try {
       await operation();
-      setMessage(success);
+      setResult({ status: "success", message: success });
     } catch (cause) {
       const data: unknown = cause instanceof ConvexError ? cause.data : null;
-      setMessage(
+      const message =
         typeof data === "string"
           ? data
           : data &&
@@ -21,15 +30,15 @@ export function useManagementOperation() {
               "message" in data &&
               typeof data.message === "string"
             ? data.message
-            : "This change could not be saved. Refresh your household and try again.",
-      );
+            : failure;
+      setResult({ status: "error", message });
     } finally {
       setPending(false);
     }
   }
 
-  return { isPending, message, run };
+  return { isPending, result, run };
 }
 
 export const managementInputClass =
-  "h-10 w-full rounded-lg border border-input bg-background px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary";
+  "mt-1.5 h-11 w-full rounded-[8px] border border-input bg-background px-3 text-sm focus-visible:outline focus-visible:outline-2 focus-visible:outline-primary";

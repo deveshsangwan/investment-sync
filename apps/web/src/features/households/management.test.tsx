@@ -102,7 +102,7 @@ afterEach(() => {
 
 it("lets an owner create a usable link and revoke a pending invitation", async () => {
   render(<HouseholdManagement current={current} />);
-  expect(screen.getByText("Active · viewer")).toBeTruthy();
+  expect(screen.getByText("Active · Viewer")).toBeTruthy();
   fireEvent.change(screen.getByLabelText("Invitee email"), {
     target: { value: "invitee@example.invalid" },
   });
@@ -123,6 +123,30 @@ it("lets an owner create a usable link and revoke a pending invitation", async (
   await waitFor(() =>
     expect(mocks.mutation).toHaveBeenCalledWith({ inviteId: "fake-invite" }),
   );
+});
+
+it("keeps a new link visible until its own invitation is revoked", async () => {
+  render(<HouseholdManagement current={current} />);
+
+  async function createLink(email: string) {
+    fireEvent.change(screen.getByLabelText("Invitee email"), {
+      target: { value: email },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Create invitation link" }),
+    );
+    await screen.findByLabelText("Invitation link");
+  }
+
+  await createLink("invitee@example.invalid");
+  fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+  await screen.findByText("Invitation revoked.");
+  expect(screen.queryByLabelText("Invitation link")).not.toBeNull();
+
+  await createLink("Pending@example.invalid");
+  fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+  await screen.findByText("Invitation revoked.");
+  expect(screen.queryByLabelText("Invitation link")).toBeNull();
 });
 
 it("requires confirmation for removal and typed confirmation before ownership transfer", async () => {
@@ -219,7 +243,9 @@ it("accepts only after a click and keeps failed invitations retryable with an ac
   fireEvent.click(
     screen.getByRole("button", { name: "Accept invitation as viewer" }),
   );
-  await screen.findByText("Ask the owner for a new link.");
+  expect((await screen.findByRole("alert")).textContent).toBe(
+    "Ask the owner for a new link.",
+  );
   fireEvent.click(
     screen.getByRole("button", { name: "Accept invitation as viewer" }),
   );
@@ -232,7 +258,8 @@ it("removes the selected viewer only after explicit confirmation", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Remove" }));
   expect(mocks.mutation).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Confirm removal" }));
-  await screen.findByText("Member removed.");
+  const outcome = await screen.findByText("Member removed.");
+  expect(outcome.closest('[role="status"]')).toBeTruthy();
   expect(mocks.mutation).toHaveBeenCalledWith({ memberId });
 });
 

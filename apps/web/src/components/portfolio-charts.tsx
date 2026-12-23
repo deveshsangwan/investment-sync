@@ -2,13 +2,12 @@
 
 import Link from "next/link";
 import { useMemo } from "react";
-import { useAmountsVisibility } from "./amounts";
+import { useAmountFormatters, useAmountsVisibility } from "./amounts";
 import { areaY, defineChart, lineY } from "@tanstack/charts";
 import { decorative } from "@tanstack/charts/mark/decorative";
 import { pie, polar, radialArc } from "@tanstack/charts/polar";
 import { Chart } from "@tanstack/charts/react";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
-import { scalePoint } from "@tanstack/charts/scales/point";
 import { tooltip } from "@tanstack/charts/tooltip";
 import { formatDate, formatInr, formatPercent, labelize } from "../lib/format";
 import { cn } from "../lib/utils";
@@ -30,7 +29,8 @@ type AllocationPoint = {
 /** One timeline datum that survived filtering, keyed by its snapshot date. */
 export type TimelineRow = {
   key: string;
-  label: string;
+  /** Epoch milliseconds, so gaps between snapshots keep their real length. */
+  time: number;
   currentValue: number;
   investedAmount?: number;
   origin: TimelinePoint;
@@ -56,6 +56,11 @@ const allocationColors = [
   "hsl(var(--chart-5))",
   "hsl(var(--chart-6))",
 ];
+
+// Two decimals keep neighbouring ticks such as 2.25L and 2.5L distinct.
+const compactNumber = new Intl.NumberFormat("en-IN", {
+  maximumFractionDigits: 2,
+});
 
 // 264px surface plus the 24px legend row is the original 288px footprint.
 const timelineChartHeight = 264;
@@ -138,15 +143,8 @@ export function PortfolioTimelineChart({
 }
 
 export function AllocationDonutChart({ data }: { data: AllocationPoint[] }) {
-  const { isHidden } = useAmountsVisibility();
+  const { formatInr } = useAmountFormatters();
   const rows = useMemo(() => prepareAllocation(data), [data]);
-
-  if (isHidden)
-    return (
-      <div className="grid h-64 place-items-center text-sm text-muted-foreground">
-        Amounts hidden
-      </div>
-    );
 
   return (
     <div className="space-y-5">
@@ -192,7 +190,7 @@ export function prepareTimeline(data: TimelinePoint[]): TimelineRow[] {
     return [
       {
         key: timelineKey(point.snapshotDate),
-        label: formatDate(point.snapshotDate),
+        time: new Date(point.snapshotDate).getTime(),
         currentValue,
         investedAmount: numberValue(point.investedAmount),
         origin: point,
@@ -239,11 +237,15 @@ export function buildTimelineDefinition(
 ) {
   // Empty invested rows render no second series; populated rows keep null gaps.
   const investedRows = hasInvested ? rows : [];
+  const times = rows.map((row) => row.time);
+  const firstTime = Math.min(...times);
+  const lastTime = Math.max(...times);
+
   return defineChart({
     marks: [
       decorative(
         areaY(rows, {
-          x: "label",
+          x: "time",
           y: "currentValue",
           key: "key",
           color: () => currentLabel,
@@ -252,14 +254,14 @@ export function buildTimelineDefinition(
         }),
       ),
       lineY(rows, {
-        x: "label",
+        x: "time",
         y: "currentValue",
         key: "key",
         color: () => currentLabel,
         strokeWidth: 2.5,
       }),
       lineY(investedRows, {
-        x: "label",
+        x: "time",
         y: "investedAmount",
         key: "key",
         color: () => investedLabel,
@@ -268,8 +270,26 @@ export function buildTimelineDefinition(
       }),
     ],
     x: {
-      scale: () => scalePoint<string>(),
-      axis: { line: false, ticks: { size: 0 }, tickLabels: { thin: true } },
+      scale: scaleLinear,
+      axis: {
+        line: false,
+        ticks: {
+          size: 0,
+          padding: 10,
+          values: times,
+          format: (time: number) => formatDate(time),
+        },
+        tickLabels: {
+          thin: { minGap: 16, priority: "ends" },
+          // Edge labels grow inwards, clear of the value axis and the panel.
+          anchor: ({ value }) =>
+            value === firstTime
+              ? "start"
+              : value === lastTime
+                ? "end"
+                : "middle",
+        },
+      },
     },
     y: {
       scale: scaleLinear,
@@ -298,7 +318,7 @@ export function buildTimelineDefinition(
     tooltip: {
       use: tooltip,
       items: [
-        "x",
+        { channel: "x", text: (point) => formatDate(point.xValue) },
         { channel: "y", text: (point) => formatInr(point.yValue) },
         "group",
       ],
@@ -358,11 +378,18 @@ function numberValue(value: ChartValue): number | undefined {
 }
 
 export function compactInr(value: number): string {
-  if (Math.abs(value) >= 10000000)
-    return `Rs ${Math.round(value / 10000000)}Cr`;
-  if (Math.abs(value) >= 100000) return `Rs ${Math.round(value / 100000)}L`;
-  if (Math.abs(value) >= 1000) return `Rs ${Math.round(value / 1000)}k`;
-  return `Rs ${Math.round(value)}`;
+  const magnitude = Math.abs(value);
+  const sign = value < 0 ? "−" : "";
+  const [divisor, suffix] =
+    magnitude >= 10000000
+      ? [10000000, "Cr"]
+      : magnitude >= 100000
+        ? [100000, "L"]
+        : magnitude >= 1000
+          ? [1000, "k"]
+          : [1, ""];
+
+  return `${sign}₹${compactNumber.format(magnitude / divisor)}${suffix}`;
 }
 
 export function timelineOutcomeColor(rows: TimelineRow[]) {

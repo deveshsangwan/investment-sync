@@ -216,8 +216,10 @@ export function useImportWorkflow(isOwner: boolean) {
     isRetrying,
     isApplying,
     error:
-      error ??
-      (publicationOutcome === "failed" ? batch?.errorMessage : null) ??
+      (error && importFailureMessage(error)) ??
+      (publicationOutcome === "failed" && batch?.errorMessage
+        ? importFailureMessage(batch.errorMessage)
+        : null) ??
       preview.error,
     upload,
     retry,
@@ -257,6 +259,8 @@ export function getPublicationOutcome(
 }
 
 export function getBrowserImportFileValidationError(file: File) {
+  if (file.size === 0) return "This file is empty. Export it again.";
+
   if (file.size > publicImportLimits.fileBytes)
     return `Import files must be ${publicImportLimits.fileBytes / 1024} KiB or smaller`;
 
@@ -299,6 +303,16 @@ function isStorageUploadResponse(
     typeof value.storageId === "string" &&
     value.storageId.length > 0
   );
+}
+
+export const duplicateImportMessage =
+  "You have already imported this file. Your portfolio has not changed.";
+
+/** The backend describes a repeated file in terms of its parser version. */
+export function importFailureMessage(message: string) {
+  return message === "This file and parser version have already been committed"
+    ? duplicateImportMessage
+    : message;
 }
 
 export function errorMessage(cause: unknown) {

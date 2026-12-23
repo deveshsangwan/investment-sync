@@ -20,15 +20,16 @@ import {
   Database,
   Minus,
   TrendingUp,
-  UploadCloud,
 } from "lucide-react";
 import { EmptyPortfolio } from "@/components/dashboard-states";
+import { ImportStatementButton } from "@/components/import-statement-button";
 import {
   AllocationDonutChart,
   PortfolioTimelineChart,
 } from "@/components/portfolio-charts";
 import {
   EmptyState,
+  Outcome,
   PageHeader,
   PageShell,
   PortfolioContentSkeleton,
@@ -36,6 +37,7 @@ import {
   SectionCard,
   StatRail,
   RailStat,
+  toneClass,
   toneOf,
 } from "@/components/portfolio-ui";
 import { Button } from "@/components/ui/button";
@@ -44,9 +46,11 @@ import {
   formatSignedPercent,
   formatPercent,
   labelize,
+  numberOrUndefined,
   qualityLabel,
   sourceLabel,
 } from "@/lib/format";
+import { describeSnapshotDates } from "@/lib/snapshot-dates";
 import { cn } from "@/lib/utils";
 import { api } from "@investment-sync/backend/api";
 import { useCachedQuery } from "@/app/query-cache-provider";
@@ -94,6 +98,9 @@ function DashboardData() {
         : exchange.fetchedAt.slice(0, 10),
     holdingsDate,
   );
+  const hasOlderHoldings = holdings.some(
+    (holding) => holding.snapshotDate !== valuationDate,
+  );
   const topHoldings = [...holdings]
     .sort((left, right) => right.currentValueInInr - left.currentValueInInr)
     .slice(0, 5);
@@ -118,9 +125,9 @@ function DashboardData() {
                 ? ` as of ${formatDate(valuationDate)}`
                 : ", date unavailable"}
             </p>
-            {holdingsDate && valuationDate !== holdingsDate ? (
+            {hasOlderHoldings ? (
               <p className="mt-1 text-xs text-muted-foreground">
-                Holdings last updated {formatDate(holdingsDate)}
+                Holdings {describeSnapshotDates(holdings)}
               </p>
             ) : null}
           </div>
@@ -235,12 +242,14 @@ function DashboardData() {
                           className={cn(
                             "number",
                             item.assetClass !== "nps" &&
-                              (gain >= 0 ? "positive" : "negative"),
+                              toneClass(toneOf(gain)),
                           )}
                         >
-                          {item.assetClass === "nps"
-                            ? formatPercent(rate?.xirr)
-                            : `${gain > 0 ? "+" : ""}${formatInr(gain)}`}
+                          {item.assetClass === "nps" ? (
+                            formatPercent(rate?.xirr)
+                          ) : (
+                            <Money value={gain} signed />
+                          )}
                         </dd>
                       </div>
                     </dl>
@@ -278,9 +287,11 @@ function DashboardData() {
                     <p className="number text-sm font-semibold">
                       {formatInr(holding.currentValueInInr)}
                     </p>
-                    <div className="mt-1">
-                      <PnlValue value={holding.pnlAmountInInr} />
-                    </div>
+                    <Outcome
+                      amount={holding.pnlAmountInInr}
+                      percent={numberOrUndefined(holding.pnlPercent)}
+                      className="mt-1 text-xs"
+                    />
                   </div>
                 </Link>
               </li>
@@ -444,19 +455,7 @@ function LatestImportSummary() {
 }
 
 function DashboardHeader() {
-  return (
-    <PageHeader
-      title="Portfolio"
-      action={
-        <Button asChild>
-          <Link href="/uploads">
-            <UploadCloud className="size-4" aria-hidden="true" />
-            Import statement
-          </Link>
-        </Button>
-      }
-    />
-  );
+  return <PageHeader title="Portfolio" action={<ImportStatementButton />} />;
 }
 
 function ImportSummary({
@@ -586,37 +585,6 @@ function RateValue({
     >
       <Icon className="size-3.5" aria-hidden="true" />
       <span className="number">{formatPercent(value)}</span>
-    </span>
-  );
-}
-
-function PnlValue({ value }: { value: number | null }) {
-  const { formatInr } = useAmountFormatters();
-
-  if (value === null || !Number.isFinite(value)) {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
-        <Minus className="size-3.5" aria-hidden="true" />
-        <span className="number">N/A</span>
-      </span>
-    );
-  }
-
-  const Icon = value > 0 ? ArrowUpRight : value < 0 ? ArrowDownRight : Minus;
-  const label = value > 0 ? "Gain" : value < 0 ? "Loss" : "No change";
-
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 text-xs font-semibold",
-        value > 0 && "positive",
-        value < 0 && "negative",
-        value === 0 && "text-muted-foreground",
-      )}
-      aria-label={`${label} ${formatInr(value)}`}
-    >
-      <Icon className="size-3.5" aria-hidden="true" />
-      <span className="number">{formatInr(value)}</span>
     </span>
   );
 }

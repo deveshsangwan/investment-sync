@@ -9,6 +9,7 @@ import {
   ChevronRight,
   FileSpreadsheet,
   FolderOpen,
+  Landmark,
   LockKeyhole,
   UploadCloud,
   WalletCards,
@@ -40,6 +41,12 @@ const sampleHoldings = [
     value: "₹4,27,000",
     gain: "+22.00%",
   },
+];
+
+const sampleAllocation = [
+  { label: "Funds & retirement", percent: 39 },
+  { label: "Indian stocks", percent: 36 },
+  { label: "US stocks", percent: 25 },
 ];
 
 export default async function HomePage() {
@@ -141,7 +148,6 @@ export default async function HomePage() {
                     />
                     <path
                       className="portfolio-draw text-positive"
-                      pathLength="1"
                       d="M0 93L70 85L140 79L210 65L280 72L350 44L420 49L490 22L550 27L600 10"
                       fill="none"
                       stroke="currentColor"
@@ -151,22 +157,20 @@ export default async function HomePage() {
                   </svg>
                 </div>
                 <div className="space-y-4 text-xs">
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">Indian stocks</span>
-                    <span>36%</span>
-                  </div>
-                  <div className="h-1 rounded bg-foreground/70" />
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">US stocks</span>
-                    <span>25%</span>
-                  </div>
-                  <div className="h-1 w-3/4 rounded bg-foreground/45" />
-                  <div className="flex justify-between">
-                    <span className="text-muted-foreground">
-                      Funds & retirement
-                    </span>
-                    <span>39%</span>
-                  </div>
+                  {sampleAllocation.map(({ label, percent }) => (
+                    <div key={label}>
+                      <div className="flex justify-between">
+                        <span className="text-muted-foreground">{label}</span>
+                        <span className="number">{percent}%</span>
+                      </div>
+                      <div className="mt-2 h-1 rounded bg-secondary">
+                        <div
+                          className="h-full rounded bg-foreground/70"
+                          style={{ width: `${percent}%` }}
+                        />
+                      </div>
+                    </div>
+                  ))}
                 </div>
               </div>
               <div className="divide-y border-t">
@@ -227,6 +231,11 @@ export default async function HomePage() {
               name: "Vested / DriveWealth",
               detail: "US holdings workbooks",
               icon: UploadCloud,
+            },
+            {
+              name: "NPS",
+              detail: "Tier I transaction statement CSV",
+              icon: Landmark,
             },
             {
               name: "Portfolio workbook",

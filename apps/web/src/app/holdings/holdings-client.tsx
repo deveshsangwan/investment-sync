@@ -2,29 +2,31 @@
 
 import { SelectField as FilterSelect } from "@/components/ui/select-field";
 
-import { Money, useAmountFormatters } from "@/components/amounts";
+import { useAmountFormatters } from "@/components/amounts";
 
+import { EmptyPortfolio } from "@/components/dashboard-states";
+import { ImportStatementButton } from "@/components/import-statement-button";
 import { InstrumentIdentity } from "@/components/instrument-identity";
 import { api } from "@investment-sync/backend/api";
 import type { FunctionReturnType } from "convex/server";
 import { useCachedQuery } from "@/app/query-cache-provider";
 import {
-  ArrowDownRight,
-  ArrowUpRight,
   BriefcaseBusiness,
   ChevronDown,
   Search,
   SlidersHorizontal,
-  UploadCloud,
 } from "lucide-react";
 import Link from "next/link";
 import { useLayoutEffect, useRef, useState } from "react";
 import {
   EmptyState,
+  Outcome,
   PageHeader,
   PageShell,
   PortfolioContentSkeleton,
+  ReturnValue,
 } from "@/components/portfolio-ui";
+import { SegmentedControl } from "@/components/ui/segmented-control";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
@@ -38,7 +40,7 @@ import {
 } from "@/components/ui/table";
 import {
   formatAsOfDate,
-  formatPercent,
+  formatDate,
   labelize,
   numberOrUndefined,
 } from "@/lib/format";
@@ -60,17 +62,7 @@ const controlClass =
 export function HoldingsClient() {
   return (
     <PageShell>
-      <PageHeader
-        title="Holdings"
-        action={
-          <Button asChild>
-            <Link href="/uploads">
-              <UploadCloud className="size-4" aria-hidden="true" />
-              Import statement
-            </Link>
-          </Button>
-        }
-      />
+      <PageHeader title="Holdings" action={<ImportStatementButton />} />
       <ConvexSessionGate
         loading={<PortfolioContentSkeleton variant="holdings" />}
       >
@@ -173,20 +165,41 @@ function HoldingsData() {
 
   if (!positions) return <PortfolioContentSkeleton variant="holdings" />;
 
+  if (allPositions.length === 0) return <EmptyPortfolio />;
+
+  const hasNothingHeld = status === "current" && positions.current.length === 0;
+
   return (
     <>
-      <section className="mb-6 grid grid-cols-3 overflow-hidden border-b border-border/80 divide-x">
-        <Summary label="Current positions" value={positions.current.length} />
-        <Summary label="Exited positions" value={positions.exited.length} />
-        <Summary
-          label="Current value"
-          value={formatInr(
-            positions.current.reduce(
-              (total, item) => total + item.currentValueInInr,
-              0,
-            ),
-          )}
-          monetary
+      <section className="mb-6 flex flex-col gap-4 border-b border-border/80 pb-5 sm:flex-row sm:items-end sm:justify-between">
+        <div className="min-w-0">
+          <p className="text-xs text-muted-foreground">Current value</p>
+          <p className="number mt-1 text-lg font-semibold">
+            {formatInr(
+              positions.current.reduce(
+                (total, item) => total + item.currentValueInInr,
+                0,
+              ),
+            )}
+          </p>
+        </div>
+        <SegmentedControl
+          legend="Position status"
+          className="sm:min-w-96"
+          value={status}
+          onChange={setStatus}
+          options={[
+            {
+              value: "current",
+              label: `Current ${positions.current.length}`,
+            },
+            {
+              value: "exited",
+              label: `Exited ${positions.exited.length}`,
+              disabled: positions.exited.length === 0,
+            },
+            { value: "all", label: `All ${allPositions.length}` },
+          ]}
         />
       </section>
 
@@ -205,7 +218,7 @@ function HoldingsData() {
                 <input
                   className={`${controlClass} w-full pl-9`}
                   type="search"
-                  placeholder="Name, symbol, or account"
+                  placeholder="Name, symbol or account"
                   value={search}
                   onChange={(event) => setSearch(event.target.value)}
                 />
@@ -229,7 +242,6 @@ function HoldingsData() {
               Filters
               <span className="text-xs font-normal text-muted-foreground">
                 {[
-                  status !== "current",
                   assetClass !== "all",
                   account !== "all",
                   currency !== "all",
@@ -237,17 +249,7 @@ function HoldingsData() {
               </span>
               <ChevronDown className="ml-auto size-4" />
             </summary>
-            <div className="grid gap-3 border-t py-4 sm:grid-cols-2 lg:grid-cols-4">
-              <FilterSelect
-                label="Position status"
-                value={status}
-                onChange={(value) => setStatus(value as PositionStatus)}
-                options={[
-                  ["current", "Current"],
-                  ["exited", "Exited"],
-                  ["all", "All positions"],
-                ]}
-              />
+            <div className="grid gap-3 border-t py-4 sm:grid-cols-3">
               <FilterSelect
                 label="Asset class"
                 value={assetClass}
@@ -292,11 +294,24 @@ function HoldingsData() {
       {visiblePositions.length === 0 ? (
         <EmptyState
           icon={BriefcaseBusiness}
-          title="No positions match these filters"
-          description="Try a different search or clear the filters."
+          title={
+            hasNothingHeld
+              ? "No current holdings"
+              : "No positions match these filters"
+          }
+          description={
+            hasNothingHeld
+              ? "Everything in this portfolio has been exited."
+              : "Try a different search or clear the filters."
+          }
           action={
-            <Button variant="secondary" onClick={resetFilters}>
-              Clear filters
+            <Button
+              variant="secondary"
+              onClick={
+                hasNothingHeld ? () => setStatus("exited") : resetFilters
+              }
+            >
+              {hasNothingHeld ? "View exited" : "Clear filters"}
             </Button>
           }
         />
@@ -311,7 +326,7 @@ function HoldingsData() {
                   <TableHead>Value</TableHead>
                   <TableHead>P&amp;L</TableHead>
                   <TableHead>Return</TableHead>
-                  <TableHead>Updated</TableHead>
+                  <TableHead className="hidden lg:table-cell">As of</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
@@ -340,27 +355,6 @@ function HoldingsData() {
   );
 }
 
-function Summary({
-  label,
-  value,
-  monetary = false,
-}: {
-  label: string;
-  value: string | number;
-  monetary?: boolean;
-}) {
-  return (
-    <div className="px-2 py-3.5 sm:px-4">
-      <p className="text-xs text-muted-foreground">{label}</p>
-      <p
-        className={`${monetary ? "number" : ""} mt-1 text-sm font-semibold sm:text-lg`}
-      >
-        {value}
-      </p>
-    </div>
-  );
-}
-
 function PositionTableRow({
   position,
   onOpen,
@@ -370,14 +364,12 @@ function PositionTableRow({
 }) {
   const { formatInr } = useAmountFormatters();
 
-  const tone =
-    Number(position.pnlAmountInInr ?? 0) >= 0 ? "positive" : "negative";
   return (
     <TableRow>
       <TableCell>
         <div className="flex items-center gap-2">
           <Link
-            className="min-w-0 max-w-72"
+            className="min-w-0 max-w-56 lg:max-w-88 xl:max-w-md"
             href={`/dashboard/holdings/${encodeURIComponent(position.id)}`}
             onNavigate={onOpen}
           >
@@ -394,28 +386,21 @@ function PositionTableRow({
       </TableCell>
       <TableCell>
         <p>{position.accountName}</p>
-        <p className="mt-1 text-xs text-muted-foreground">
-          {labelize(position.assetClass)}
+        <p className="mt-1 whitespace-nowrap text-xs text-muted-foreground lg:hidden">
+          {formatAsOfDate(position.snapshotDate)}
         </p>
       </TableCell>
       <TableCell className="number font-medium">
         {formatInr(position.currentValueInInr)}
       </TableCell>
-      <TableCell className={`number font-medium ${tone}`}>
-        <span className="inline-flex items-center gap-1">
-          {tone === "positive" ? (
-            <ArrowUpRight className="size-3.5" aria-hidden="true" />
-          ) : (
-            <ArrowDownRight className="size-3.5" aria-hidden="true" />
-          )}
-          {formatInr(position.pnlAmountInInr ?? 0)}
-        </span>
+      <TableCell>
+        <Outcome amount={position.pnlAmountInInr} />
       </TableCell>
-      <TableCell className={`number font-medium ${tone}`}>
-        {formatPercent(numberOrUndefined(position.pnlPercent))}
+      <TableCell>
+        <ReturnValue value={numberOrUndefined(position.pnlPercent)} />
       </TableCell>
-      <TableCell className="text-muted-foreground">
-        {formatAsOfDate(position.snapshotDate)}
+      <TableCell className="number hidden whitespace-nowrap text-muted-foreground lg:table-cell">
+        {formatDate(position.snapshotDate)}
       </TableCell>
     </TableRow>
   );
@@ -430,13 +415,11 @@ function PositionCard({
 }) {
   const { formatInr } = useAmountFormatters();
 
-  const tone =
-    Number(position.pnlAmountInInr ?? 0) >= 0 ? "positive" : "negative";
   return (
     <Link
       href={`/dashboard/holdings/${encodeURIComponent(position.id)}`}
       onNavigate={onOpen}
-      className="block p-4 transition-colors hover:bg-muted/35"
+      className="block py-4 transition-colors hover:bg-muted/35"
     >
       <div className="flex items-center justify-between gap-3">
         <InstrumentIdentity
@@ -461,18 +444,9 @@ function PositionCard({
           <br />
           {formatAsOfDate(position.snapshotDate)}
         </span>
-        <span
-          className={`number grid justify-items-end gap-1 text-xs font-medium ${tone}`}
-        >
-          <Money value={position.pnlAmountInInr ?? 0} signed />
-          <span className="inline-flex items-center gap-1">
-            {tone === "positive" ? (
-              <ArrowUpRight className="size-3.5" aria-hidden="true" />
-            ) : (
-              <ArrowDownRight className="size-3.5" aria-hidden="true" />
-            )}
-            {formatPercent(numberOrUndefined(position.pnlPercent))}
-          </span>
+        <span className="grid justify-items-end gap-1 text-xs">
+          <Outcome amount={position.pnlAmountInInr} />
+          <ReturnValue value={numberOrUndefined(position.pnlPercent)} />
         </span>
       </div>
     </Link>

@@ -159,6 +159,28 @@ test("duplicate file commits from independent browser sessions cannot double the
   }
 });
 
+test("a pending import reopens for review from history without being applied", async ({
+  page,
+}) => {
+  await signIn(page);
+  const pending = page
+    .getByRole("listitem")
+    .filter({ hasText: "Ready to review" });
+  await expect(pending).toHaveCount(1);
+  await expect(
+    pending.getByRole("button", { name: "Apply import" }),
+  ).toHaveCount(0);
+
+  await pending.getByRole("button", { name: /^Review / }).click();
+  await expect(
+    page.getByRole("heading", { name: "Review import" }),
+  ).toBeInViewport();
+  await expect(
+    page.getByRole("button", { name: "Apply import", exact: true }),
+  ).toBeVisible();
+  await expect(pending).toHaveCount(1);
+});
+
 test("invalid parser input fails, retries the retained source, and leaves the portfolio intact", async ({
   page,
 }) => {
@@ -236,6 +258,14 @@ test("viewer sees history but upload and commit are rejected by the actual backe
   await expect(
     page.getByText("Only household owners can import files"),
   ).toBeVisible();
+  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await expect(
+    page.getByRole("region", { name: "Portfolio summary" }),
+  ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Import statement", exact: true }),
+  ).toHaveCount(0);
+  await page.getByRole("link", { name: "Imports", exact: true }).click();
   await expect(page.locator('input[type="file"]')).toBeDisabled();
   await expect(
     page.getByRole("button", { name: "Review file", exact: true }),
@@ -527,6 +557,9 @@ test("reported sale lots survive sole-position liquidation, overlap, reentry and
   await expect(
     page.getByRole("heading", { name: "Realized sales", exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Overview", exact: true }),
+  ).toHaveAttribute("href", "/dashboard");
   const firstLot = page.getByRole("row").filter({ hasText: "fake-lot-1" });
   await expect(firstLot).toContainText("15 Feb 2025");
   await expect(firstLot).toContainText("01 Jan 2024");
@@ -641,6 +674,11 @@ test("reported sale lots survive sole-position liquidation, overlap, reentry and
   await expect(
     page.getByRole("row").filter({ hasText: "fake-lot-exit" }),
   ).toContainText("01 Jun 2024");
+
+  await page.getByRole("link", { name: "Dashboard", exact: true }).click();
+  await expect(
+    page.getByText("No current holdings", { exact: true }),
+  ).toBeVisible();
 
   // A distinct report with the same sale lots must retain multiplicity without
   // double-counting overlapping periods or fabricating a current position.

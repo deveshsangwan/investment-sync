@@ -2,15 +2,14 @@
 
 import { api } from "@investment-sync/backend/api";
 import { useCachedQuery } from "@/app/query-cache-provider";
-import { Check, Database, FileUp, Lock } from "lucide-react";
-import Link from "next/link";
+import { Check, Database, Lock } from "lucide-react";
 import {
   EmptyState,
   PageHeader,
   PageShell,
   Panel,
 } from "@/components/portfolio-ui";
-import { Button } from "@/components/ui/button";
+import { ImportStatementButton } from "@/components/import-statement-button";
 import {
   ProfileSkeleton,
   AccountsSkeleton,
@@ -26,14 +25,8 @@ export function SettingsClient() {
     <PageShell>
       <PageHeader
         title="Accounts"
-        action={
-          <Button asChild>
-            <Link href="/uploads">
-              <FileUp className="size-4" aria-hidden="true" />
-              Import statement
-            </Link>
-          </Button>
-        }
+        hasAmounts={false}
+        action={<ImportStatementButton />}
       />
 
       <ConvexSessionGate loading={<SettingsSkeleton />}>
@@ -109,12 +102,12 @@ function SettingsData() {
             <EmptyState
               icon={Database}
               title="No portfolio accounts yet"
-              description="Accounts appear here after you apply an import."
-              action={
-                <Button asChild size="sm">
-                  <Link href="/uploads">Import statement</Link>
-                </Button>
+              description={
+                isOwner
+                  ? "Accounts appear here after you apply an import."
+                  : "Accounts appear here once the household owner imports a statement."
               }
+              action={<ImportStatementButton />}
             />
           ) : (
             <AccountManagement accounts={accounts} isOwner={isOwner} />

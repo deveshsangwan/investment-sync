@@ -41,6 +41,7 @@ export function PageHeader({
   action,
   before,
   meta,
+  hasAmounts = true,
 }: {
   eyebrow?: string;
   title: string;
@@ -48,6 +49,8 @@ export function PageHeader({
   action?: React.ReactNode;
   before?: React.ReactNode;
   meta?: React.ReactNode;
+  /** Pages without money skip the amount visibility control. */
+  hasAmounts?: boolean;
 }) {
   return (
     <section className="mb-8 flex flex-col gap-5 pb-2 sm:flex-row sm:items-end sm:justify-between sm:gap-8">
@@ -68,8 +71,8 @@ export function PageHeader({
         ) : null}
         {meta ? <div className="mt-3">{meta}</div> : null}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 sm:pb-0.5">
-        <HideAmountsButton />
+      <div className="flex shrink-0 flex-wrap items-center gap-2 empty:hidden sm:pb-0.5">
+        {hasAmounts ? <HideAmountsButton /> : null}
         {action}
       </div>
     </section>
@@ -325,7 +328,7 @@ export function Panel({
 /** Hairline-separated facts beside a headline amount. */
 export function StatRail({ children }: { children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-2 gap-x-8 gap-y-5 sm:grid-cols-3 lg:flex lg:items-start lg:gap-0">
+    <div className="grid grid-cols-2 gap-x-8 gap-y-5 sm:flex sm:flex-wrap sm:items-start sm:gap-x-10 lg:flex-nowrap lg:gap-0">
       {children}
     </div>
   );

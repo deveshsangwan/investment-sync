@@ -7,6 +7,7 @@ import {
   formatInr,
   formatCurrencyParts,
   formatSignedCurrency,
+  formatUnitPrice,
 } from "../lib/format";
 import { cn } from "../lib/utils";
 
@@ -128,5 +129,9 @@ export function useAmountFormatters() {
     formatInr: (value: number) => (isHidden ? mask : formatInr(value)),
     formatCurrency: (value: number, currency?: string | null) =>
       isHidden ? mask : formatCurrency(value, currency),
+    formatSignedCurrency: (value: number, currency?: string | null) =>
+      isHidden ? mask : formatSignedCurrency(value, currency),
+    formatUnitPrice: (value: number, currency?: string | null) =>
+      isHidden ? mask : formatUnitPrice(value, currency),
   };
 }
