@@ -1831,12 +1831,10 @@ it("authorizes account changes on the server for owner, viewer and foreign house
   };
   const viewer = t.withIdentity(viewerIdentity);
   await viewer.mutation(api.users.ensureCurrent);
-  await viewer.mutation(
-    api.households.acceptInvite,
-    await owner.action(api.actions.householdInvites.create, {
-      email: viewerIdentity.email,
-    }),
-  );
+  const { token } = await owner.action(api.actions.householdInvites.create, {
+    email: viewerIdentity.email,
+  });
+  await viewer.mutation(api.households.acceptInvite, { token });
   await expect(
     viewer.mutation(api.accounts.update, {
       accountKey: account.id,
