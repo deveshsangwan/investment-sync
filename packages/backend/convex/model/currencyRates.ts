@@ -42,7 +42,7 @@ export async function scheduleQuoteExpiry(
   );
 }
 
-export async function readValuationQuote(ctx: QueryCtx) {
+export async function currentRate(ctx: QueryCtx) {
   const rates = await ctx.db
     .query("currencyRates")
     .withIndex("by_base_and_quote_and_provider", (query) =>
@@ -54,7 +54,11 @@ export async function readValuationQuote(ctx: QueryCtx) {
     .take(2);
   if (rates.length > 1) throw new Error("USD/INR rate state is ambiguous");
 
-  return toValuationQuote(rates[0]);
+  return rates[0];
+}
+
+export async function readValuationQuote(ctx: QueryCtx) {
+  return toValuationQuote(await currentRate(ctx));
 }
 
 export function toValuationQuote(
