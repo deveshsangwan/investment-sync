@@ -52,24 +52,7 @@ describe("getUsdInrRate", () => {
     });
   });
 
-  it("rejects persisted quotes older than seven days", async () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(new Date("2026-07-19T12:00:00.000Z"));
-    vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
-    const db = persistedRateDatabase({
-      rate: "81.00",
-      fetchedAt: new Date("2026-07-12T11:59:59.000Z"),
-    });
-    const { getUsdInrRate } = await import("./currency-rates");
-
-    const rejection = expect(getUsdInrRate(db as never)).rejects.toThrow(
-      "USD/INR exchange rate is unavailable",
-    );
-    await vi.runAllTimersAsync();
-    await rejection;
-  });
-
-  it("rejects with the tagged error itself, not an opaque FiberFailure", async () => {
+  it("rejects expired quotes with the tagged error instead of a FiberFailure", async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date("2026-07-19T12:00:00.000Z"));
     vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new Error("offline")));
@@ -91,9 +74,10 @@ describe("getUsdInrRate", () => {
     const error = await caught;
 
     expect(error).toBeInstanceOf(CurrencyRateUnavailableError);
-    expect((error as { _tag?: string })._tag).toBe(
-      "CurrencyRateUnavailableError",
-    );
+    expect(error).toMatchObject({
+      _tag: "CurrencyRateUnavailableError",
+      message: "USD/INR exchange rate is unavailable",
+    });
   });
 
   it("uses a persisted quote within seven days when the provider is down", async () => {

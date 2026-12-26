@@ -11,7 +11,31 @@ permissions:
   contents: read
 
 jobs:
-  verify:
+  static-checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@v6
+        with:
+          version: 11.5.2
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          cache: "pnpm"
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm lint
+      - name: Typecheck workspaces with tsc-rs
+        run: |
+          pnpm exec tsc-rs --version
+          pnpm typecheck
+      - run: pnpm lint:migration-tools
+      - name: Typecheck migration tools with tsc-rs
+        run: pnpm typecheck:migration-tools
+      - run: pnpm format:check
+
+  tests:
     runs-on: ubuntu-latest
     services:
       postgres:
@@ -43,19 +67,18 @@ jobs:
           cache: "pnpm"
       - run: pnpm install --frozen-lockfile
       - run: pnpm --filter @investment-sync/db migrate
-      - run: pnpm lint
-      - name: Typecheck workspaces with tsc-rs
-        run: |
-          pnpm exec tsc-rs --version
-          pnpm typecheck
-      - run: pnpm lint:migration-tools
-      - name: Typecheck migration tools with tsc-rs
-        run: pnpm typecheck:migration-tools
       - run: pnpm test
       - run: pnpm test:migration-tools
         env:
           ROLLBACK_TEST_DATABASE_URL: postgres://investment_sync:investment_sync@localhost:5432/investment_sync_rollback_ci
-      - run: pnpm format:check
+
+  # Preserve the existing required check when running validation in parallel.
+  verify:
+    needs: [static-checks, tests]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - run: test "${{ needs.static-checks.result }}" = success && test "${{ needs.tests.result }}" = success
 
   browser-product-flow:
     runs-on: ubuntu-latest

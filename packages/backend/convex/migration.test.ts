@@ -560,9 +560,12 @@ describe("guarded migration loading", () => {
         .mutation(api.users.ensureCurrent),
     ).rejects.toMatchObject({ data: { code: "USER_NOT_PROVISIONED" } });
     const before = await t.action(internal.migrationAudit.audit, { runKey });
-    await expect(
-      t.withIdentity(ownerIdentity).mutation(api.users.ensureCurrent),
-    ).resolves.toBeTypeOf("string");
+    const owner = t.withIdentity(ownerIdentity);
+    const current = await owner.query(api.users.current);
+
+    await expect(owner.mutation(api.users.ensureCurrent)).resolves.toBe(
+      current.id,
+    );
     expect(await t.action(internal.migrationAudit.audit, { runKey })).toEqual(
       before,
     );

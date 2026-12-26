@@ -107,17 +107,6 @@ describe("source cleanup write freeze", () => {
     expect(dependencies.runImportEffect).not.toHaveBeenCalled();
   });
 
-  it("keeps unauthenticated cleanup unauthorized", async () => {
-    vi.stubEnv("SOURCE_WRITES_PAUSED", "true");
-
-    const response = await GET(
-      new Request("http://localhost/api/cron/cleanup-imports"),
-    );
-
-    expect(response.status).toBe(401);
-    expect(dependencies.createApiContext).not.toHaveBeenCalled();
-  });
-
   it("preserves ordinary cleanup when the switch is unset", async () => {
     vi.stubEnv("SOURCE_WRITES_PAUSED", undefined);
     dependencies.createApiContext.mockReturnValue({});

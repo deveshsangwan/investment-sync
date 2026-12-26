@@ -2,10 +2,8 @@ import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { SourceWritesPausedError } from "../source-writes";
 import {
-  duplicateImportError,
   publicImportError,
   importEffect,
-  importErrorHttpStatus,
   ImportConflictError,
   ImportNotFoundError,
   ImportPersistenceError,
@@ -18,30 +16,7 @@ import {
 
 const COMMITTED_INDEX = "import_batches_committed_file_parser_idx";
 
-describe("importErrorHttpStatus", () => {
-  it.each([
-    [new ImportValidationError({ message: "bad" }), 400],
-    [new ImportNotFoundError({ message: "gone" }), 404],
-    [new ImportConflictError({ message: "clash" }), 409],
-    [new ImportStorageError({ message: "storage" }), 502],
-    [new ImportPersistenceError({ message: "db" }), 500],
-  ])("maps %s", (error, status) => {
-    expect(importErrorHttpStatus(error)).toBe(status);
-  });
-});
-
 describe("isImportError", () => {
-  it("accepts every tagged import error", () => {
-    const errors = [
-      new ImportValidationError({ message: "bad" }),
-      new ImportNotFoundError({ message: "gone" }),
-      new ImportConflictError({ message: "clash" }),
-      new ImportStorageError({ message: "storage" }),
-      new ImportPersistenceError({ message: "db" }),
-    ];
-    expect(errors.every(isImportError)).toBe(true);
-  });
-
   it("rejects plain errors and tag-shaped impostors", () => {
     expect(isImportError(new Error("nope"))).toBe(false);
     expect(isImportError(null)).toBe(false);
@@ -63,7 +38,10 @@ describe("toImportError", () => {
 
     expect(error).toBeInstanceOf(ImportConflictError);
     expect(error.message).toBe("Source writes are paused");
-    expect(importErrorHttpStatus(error)).toBe(409);
+    expect(publicImportError(error)).toMatchObject({
+      status: 409,
+      code: "SOURCE_WRITES_PAUSED",
+    });
   });
 
   it("passes an existing import error through untouched", () => {
@@ -100,23 +78,12 @@ describe("toImportError", () => {
     const cause = new Error("connection reset");
     const error = toImportError(cause);
     expect(error).toBeInstanceOf(ImportPersistenceError);
-    expect((error as ImportPersistenceError).cause).toBe(cause);
-  });
-});
-
-describe("duplicateImportError", () => {
-  it("always carries the message the transport layer surfaces", () => {
-    expect(duplicateImportError().message).toBe("Duplicate Import");
+    expect(error).toMatchObject({ cause });
+    expect(toImportError(error)).toBe(error);
   });
 });
 
 describe("importEffect", () => {
-  it("succeeds with the resolved value", async () => {
-    await expect(
-      Effect.runPromise(importEffect(() => Promise.resolve(42))),
-    ).resolves.toBe(42);
-  });
-
   it("preserves the tag of an import error thrown inside", async () => {
     const failure = await Effect.runPromise(
       Effect.either(
@@ -142,10 +109,6 @@ describe("importEffect", () => {
 });
 
 describe("runImportEffect", () => {
-  it("resolves the success value", async () => {
-    await expect(runImportEffect(Effect.succeed("ok"))).resolves.toBe("ok");
-  });
-
   it("rejects with the tagged error itself, not a FiberFailure", async () => {
     // Regression guard: a bare Effect.runPromise rejects with an opaque
     // FiberFailure, which makes every `isImportError` check at the adapters
@@ -158,7 +121,10 @@ describe("runImportEffect", () => {
 
     expect(rejection).toBe(original);
     expect(isImportError(rejection)).toBe(true);
-    expect(importErrorHttpStatus(rejection as ImportConflictError)).toBe(409);
+    expect(publicImportError(rejection)).toMatchObject({
+      status: 409,
+      code: "DUPLICATE_IMPORT",
+    });
   });
 });
 

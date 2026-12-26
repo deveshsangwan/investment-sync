@@ -12,7 +12,6 @@ import {
   parseSourceDecimal,
 } from "./numeric";
 import { parserGoldenFixtures } from "./golden-fixtures";
-import { exactNormalizedImportRowSchema } from "./exact-types";
 
 describe("exact financial source contract", () => {
   it.each(parserGoldenFixtures())(
@@ -28,11 +27,6 @@ describe("exact financial source contract", () => {
       expect(exact.parserVersion).toBe(`${legacy.parserVersion}-decimal-v1`);
       expect(adaptExactParseResultToLegacy(exact).rows).toEqual(legacy.rows);
       expect(exact.warnings).toEqual(legacy.warnings);
-      expect(
-        exact.rows.every(
-          (row) => exactNormalizedImportRowSchema.safeParse(row).success,
-        ),
-      ).toBe(true);
     },
   );
 

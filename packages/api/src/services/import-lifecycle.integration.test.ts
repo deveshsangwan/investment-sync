@@ -36,25 +36,28 @@ describeDb("import lifecycle integration", () => {
   });
 
   describe("upload happy path", () => {
-    it("stores the Source File under user/batch/name and records the batch", async () => {
+    it("stores the file and all rows but returns only a three-row preview", async () => {
       const fixture = await createFixture(db);
       const supabase = fakeSupabase();
       const ctx = contextFor(db, fixture, supabase.client);
+      const content = Buffer.from(tickertapeCsv(4));
       const before = Date.now();
 
       const result = await runImportEffect(
         uploadAndProcessImport(ctx, fixture.membership, {
           fileName: "my holdings (final)!.csv",
           mimeType: "text/csv",
-          content: Buffer.from(tickertapeCsv(2)),
+          content,
         }),
       );
 
       expect(result).toMatchObject({
         sourceType: "tickertape_stock_csv",
         parserVersion: TICKERTAPE_PARSER_VERSION,
-        rowCount: 2,
+        rowCount: 4,
       });
+      expect(result.previewRows).toHaveLength(3);
+      expect(result).not.toHaveProperty("rows");
       expect(supabase.upload).toHaveBeenCalledOnce();
       const storagePath = supabase.upload.mock.calls[0]?.[0] as string;
       // Unsafe characters are replaced, and the Clerk user id -- not the app
@@ -66,6 +69,7 @@ describeDb("import lifecycle integration", () => {
       const [batch] = await db
         .select({
           status: importBatches.status,
+          fileHash: importBatches.fileHash,
           storagePath: importBatches.storagePath,
           parserVersion: importBatches.parserVersion,
           rowCount: importBatches.rowCount,
@@ -76,9 +80,10 @@ describeDb("import lifecycle integration", () => {
         .where(eq(importBatches.id, result.importBatchId));
       expect(batch).toMatchObject({
         status: "parsed",
+        fileHash: createHash("sha256").update(content).digest("hex"),
         storagePath,
         parserVersion: TICKERTAPE_PARSER_VERSION,
-        rowCount: 2,
+        rowCount: 4,
       });
       expect(batch?.processedAt).not.toBeNull();
       expect(batch?.expiresAt.getTime()).toBeGreaterThanOrEqual(
@@ -92,30 +97,7 @@ describeDb("import lifecycle integration", () => {
         .select({ rowNumber: importRows.rowNumber })
         .from(importRows)
         .where(eq(importRows.importBatchId, result.importBatchId));
-      expect(rows.map((row) => row.rowNumber).sort()).toEqual([1, 2]);
-    });
-
-    it("records the file hash so a later duplicate can be detected", async () => {
-      const fixture = await createFixture(db);
-      const supabase = fakeSupabase();
-      const ctx = contextFor(db, fixture, supabase.client);
-      const content = Buffer.from(tickertapeCsv(1));
-
-      const result = await runImportEffect(
-        uploadAndProcessImport(ctx, fixture.membership, {
-          fileName: "holdings.csv",
-          mimeType: "text/csv",
-          content,
-        }),
-      );
-
-      const [batch] = await db
-        .select({ fileHash: importBatches.fileHash })
-        .from(importBatches)
-        .where(eq(importBatches.id, result.importBatchId));
-      expect(batch?.fileHash).toBe(
-        createHash("sha256").update(content).digest("hex"),
-      );
+      expect(rows.map((row) => row.rowNumber).sort()).toEqual([1, 2, 3, 4]);
     });
   });
 

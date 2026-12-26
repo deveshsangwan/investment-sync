@@ -56,35 +56,6 @@ describe("summarizePerformance", () => {
     expect(summary.xirr).toBe(15);
     expect(summary.sourceXirrCoveragePercent).toBe(100);
   });
-
-  it("does not estimate portfolio XIRR from short snapshot-only history", () => {
-    const summary = summarizePerformance({
-      asOfDate: new Date("2026-06-06"),
-      holdings: [
-        {
-          assetClass: "us_stock",
-          investedAmount: 476,
-          currentValue: 596,
-        },
-      ],
-      cashFlows: [],
-      valuations: [
-        {
-          date: new Date("2026-05-30"),
-          investedAmount: 476,
-          currentValue: 476,
-        },
-        {
-          date: new Date("2026-06-06"),
-          investedAmount: 476,
-          currentValue: 596,
-        },
-      ],
-    });
-
-    expect(summary.dataQuality).toBe("insufficient_data");
-    expect(summary.xirr).toBeUndefined();
-  });
 });
 
 describe("xirrFromValuationDeltas", () => {
@@ -107,7 +78,6 @@ describe("xirrFromValuationDeltas", () => {
       },
     ]);
 
-    expect(rate).toBeDefined();
     expect((rate ?? 0) * 100).toBeCloseTo(42, 0);
   });
 

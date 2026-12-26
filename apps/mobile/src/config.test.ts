@@ -4,7 +4,7 @@ import { readMobileConfiguration } from "./config";
 const clerkPublishableKey = "pk_test_fake";
 
 describe("mobile backend configuration", () => {
-  it("requires an explicit Convex deployment without a legacy API fallback", () => {
+  it("reports the missing Convex deployment setting", () => {
     expect(
       readMobileConfiguration({ convexUrl: undefined, clerkPublishableKey }),
     ).toHaveProperty(

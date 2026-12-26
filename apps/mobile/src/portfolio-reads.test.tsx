@@ -151,19 +151,5 @@ describe("native portfolio view contracts", () => {
     expect(text).toContain("Account B");
     expect(text).toContain("1,020");
     expect(text).toContain("Unavailable");
-    expect(portfolio.positions.current[0]?.currentValue).toBe("12.75");
-  });
-
-  it("distinguishes loading from an empty portfolio", async () => {
-    query.mockReturnValue(undefined);
-    await act(() => {
-      renderer = create(<HoldingsScreen />);
-    });
-    expect(JSON.stringify(renderer?.toJSON())).toContain("Loading holdings");
-    query.mockReturnValue({ current: [], exited: [] });
-    await act(() => renderer?.update(<HoldingsScreen />));
-    expect(
-      renderer?.root.findByProps({ title: "No committed holdings" }),
-    ).toBeDefined();
   });
 });

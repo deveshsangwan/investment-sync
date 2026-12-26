@@ -7,7 +7,7 @@
     "build": "tsc-rs --noEmit",
     "typecheck": "tsc-rs --noEmit",
     "lint": "eslint .",
-    "test": "vitest run"
+    "test": "vitest run --poolOptions.forks.singleFork"
   },
   "dependencies": {
     "@investment-sync/analytics": "workspace:*",

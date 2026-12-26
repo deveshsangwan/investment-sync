@@ -12,7 +12,7 @@
     "build": "tsc-rs --noEmit",
     "codegen": "convex codegen",
     "lint": "eslint .",
-    "test": "vitest run",
+    "test": "vitest run --poolOptions.forks.singleFork",
     "typecheck": "tsc-rs --noEmit"
   },
   "dependencies": {

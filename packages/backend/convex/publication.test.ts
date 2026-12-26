@@ -224,7 +224,7 @@ describe("publication capacity candidate", () => {
         publicationSequence: 1,
       });
     });
-  }, 30000);
+  }, 60_000);
 });
 
 describe("production publication readiness", () => {

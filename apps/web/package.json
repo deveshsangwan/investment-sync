@@ -6,7 +6,7 @@
     "build": "next build",
     "dev": "next dev",
     "lint": "eslint .",
-    "test": "vitest run",
+    "test": "vitest run --poolOptions.forks.singleFork",
     "typecheck": "tsc-rs --noEmit",
     "test:e2e": "playwright test"
   },
