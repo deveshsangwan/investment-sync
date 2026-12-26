@@ -2,7 +2,7 @@
 
 These commands collect aggregates. They do not migrate data.
 
-Use explicit environment files made for production inventory. The scripts never load `.env.local`, `apps/web/.env.local`, or package-local files. The Postgres command refuses local URLs and opens one repeatable-read, read-only transaction. Storage correlation requires separate database and Storage files so development Storage credentials cannot leak in through an environment cascade.
+Use explicit environment files made for production inventory. The scripts never load `.env.local`, `apps/web/.env.local`, or package-local files. Production inventory requires a remote Postgres URL with `sslmode=verify-full` and an HTTPS Storage URL. The Postgres command refuses local URLs and opens one repeatable-read, read-only transaction. Storage correlation requires separate database and Storage files so development Storage credentials cannot leak in through an environment cascade.
 
 ```text
 pnpm migration:inventory:postgres -- --target production --env-file <operator-file> --run-id <run-id>
