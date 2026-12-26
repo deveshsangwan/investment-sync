@@ -31,7 +31,9 @@ describeDb("NPS account normalization migration", () => {
       .filter(Boolean);
     const ids = migrationIds();
 
-    await client.begin(async (tx) => {
+    // The migration touches every household, including data outside these fixtures.
+    const rollback = new Error("Roll back the migration rehearsal");
+    const rehearsal = client.begin(async (tx) => {
       await tx`
         insert into users (id, clerk_user_id)
         values (${ids.userA}, ${`migration-${ids.userA}`}),
@@ -163,9 +165,14 @@ describeDb("NPS account normalization migration", () => {
       `;
       expect(legacyOnly).toEqual({ provider: "NPS", accountType: "nps" });
 
-      await tx`delete from users where id in (${ids.userA}, ${ids.userB})`;
-      await tx`delete from instruments where id = ${ids.instrument}`;
+      throw rollback;
     });
+
+    await expect(rehearsal).rejects.toBe(rollback);
+
+    expect(
+      await client`select id from users where id = ${ids.userA}`,
+    ).toHaveLength(0);
   });
 });
 
