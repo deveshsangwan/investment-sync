@@ -1,6 +1,7 @@
 import { vestedWorkbook } from "../../importers/src/vested-fixtures";
 import { adaptLegacyRow } from "@investment-sync/importers/exact-adapter";
 import type {
+  AssetClass,
   ExactNormalizedImportRow,
   NormalizedHoldingRow,
   NormalizedTransactionRow,
@@ -11,11 +12,12 @@ import {
   buildPortfolioPublication,
   valuePortfolioPublication,
 } from "@investment-sync/portfolio-domain";
-import { convexTest } from "convex-test";
+import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { chunkRows, digest, parseRows, utf8Bytes } from "./model/importLimits";
 import schema from "./schema";
+import { portfolioLimits } from "./model/portfolioLimits";
 import { activePortfolio, completeProjection } from "./model/portfolioReads";
 import { modules } from "./test.setup";
 
@@ -77,70 +79,7 @@ async function setupPortfolio(rows: ExactNormalizedImportRow[]) {
   const t = convexTest(schema, modules);
   const owner = t.withIdentity(ownerIdentity);
   await owner.mutation(api.users.ensureCurrent);
-  const blob = new Blob(["fake portfolio fixture"]);
-  const reservation = await owner.mutation(api.imports.createUpload, {
-    fileName: "fake-portfolio.csv",
-    sizeBytes: blob.size,
-  });
-  const storageId = await t.run((ctx) => ctx.storage.store(blob));
-  await owner.mutation(api.imports.attachUpload, {
-    batchId: reservation.batchId,
-    storageId,
-  });
-  const input = await t.query(internal.importWorkers.parseInput, {
-    batchId: reservation.batchId,
-    attempt: 1,
-  });
-  const manifest = [];
-  for (const [index, rowsJson] of chunkRows(rows).entries()) {
-    const receipt = {
-      index,
-      count: parseRows(rowsJson).length,
-      bytes: utf8Bytes(rowsJson),
-      digest: digest(rowsJson),
-    };
-    await t.mutation(internal.importWorkers.storeChunk, {
-      batchId: reservation.batchId,
-      attempt: 1,
-      index,
-      count: receipt.count,
-      digest: receipt.digest,
-      rowsJson,
-    });
-    manifest.push(receipt);
-  }
-  await t.mutation(internal.importWorkers.finishParse, {
-    batchId: reservation.batchId,
-    attempt: 1,
-    contentHash: input.contentHash,
-    parserVersion: "portfolio-query-test-v1",
-    sourceType: "tickertape_stock_csv",
-    rowCount: rows.length,
-    normalizedBytes: utf8Bytes(JSON.stringify(rows)),
-    manifest,
-    warnings: [],
-  });
-  const batch = await t.run((ctx) =>
-    ctx.db.get("importBatches", reservation.batchId),
-  );
-  if (!batch) throw new Error("Missing portfolio test batch");
-  const publicationResult = await owner.mutation(api.imports.commit, {
-    batchId: reservation.batchId,
-  });
-  await t.action(internal.actions.publishPortfolio.publishPortfolio, {
-    versionId: publicationResult.versionId,
-    attempt: 1,
-  });
-  const publication = buildPortfolioPublication({
-    existingFacts: [],
-    batch: {
-      id: reservation.batchId,
-      parserVersion: "portfolio-query-test-v1",
-      sequence: 1,
-      fallbackDate: new Date(batch.createdAt).toISOString().slice(0, 10),
-      rows,
-    },
-  });
+  const publication = await commitPortfolio({ t, owner }, rows, [], 1);
   const beginning = await t.mutation(internal.currencyRates.beginRefresh, {});
   await t.mutation(internal.currencyRates.saveQuote, {
     requestRevision: beginning.requestRevision,
@@ -210,6 +149,14 @@ it.each([false, true])(
         if (!summary) throw new Error("Missing published summary");
 
         await ctx.db.patch(summary._id, { timelineBasis: undefined });
+        const holdings = await ctx.db
+          .query("portfolioHistoryFacts")
+          .withIndex("by_versionId_and_kind_and_key", (q) =>
+            q.eq("versionId", active.version._id).eq("kind", "holding"),
+          )
+          .take(100);
+        for (const fact of holdings)
+          await ctx.db.patch(fact._id, { positionKey: undefined });
         const points = await ctx.db
           .query("portfolioTimeline")
           .withIndex("by_versionId_and_assetClass_and_date", (q) =>
@@ -232,6 +179,13 @@ it.each([false, true])(
         });
       });
     }
+
+    await expect(
+      state.t.query(internal.currencyRates.historicalRequests, {
+        cursor: null,
+        beforeDate: "2025-04-01",
+      }),
+    ).resolves.toMatchObject({ dates: ["2025-01-02", "2025-01-03"] });
 
     await state.t.run(async (ctx) => {
       for (const date of ["2025-01-02", "2025-01-03"])
@@ -418,16 +372,24 @@ it("retrieves historical rates in bounded batches and completes the remaining da
   expect(fetchMock).toHaveBeenCalledTimes(23);
 });
 
-async function commitAdditionalPortfolio(
-  state: Pick<Awaited<ReturnType<typeof setupPortfolio>>, "t" | "owner">,
+async function commitPortfolio(
+  state: {
+    t: TestConvex<typeof schema>;
+    owner: ReturnType<TestConvex<typeof schema>["withIdentity"]>;
+  },
   rows: ExactNormalizedImportRow[],
   existingFacts: ReturnType<typeof buildPortfolioPublication>["facts"],
   sequence: number,
   parserVersion = "portfolio-query-test-v1",
 ) {
-  const blob = new Blob([`fake portfolio fixture ${sequence}`]);
+  const blob = new Blob([
+    sequence === 1
+      ? "fake portfolio fixture"
+      : `fake portfolio fixture ${sequence}`,
+  ]);
   const reservation = await state.owner.mutation(api.imports.createUpload, {
-    fileName: `fake-portfolio-${sequence}.csv`,
+    fileName:
+      sequence === 1 ? "fake-portfolio.csv" : `fake-portfolio-${sequence}.csv`,
     sizeBytes: blob.size,
   });
   const storageId = await state.t.run((ctx) => ctx.storage.store(blob));
@@ -468,16 +430,21 @@ async function commitAdditionalPortfolio(
     manifest,
     warnings: [],
   });
-  const batch = await state.t.run((ctx) =>
-    ctx.db.get("importBatches", reservation.batchId),
-  );
-  if (!batch) throw new Error("Missing additional portfolio test batch");
   const publicationResult = await state.owner.mutation(api.imports.commit, {
     batchId: reservation.batchId,
   });
   await state.t.action(internal.actions.publishPortfolio.publishPortfolio, {
     versionId: publicationResult.versionId,
     attempt: 1,
+  });
+
+  const batch = await state.t.run((ctx) =>
+    ctx.db.get("importBatches", reservation.batchId),
+  );
+  if (!batch) throw new Error("Missing portfolio test batch");
+  expect(batch).toMatchObject({
+    status: "committed",
+    committedVersionId: publicationResult.versionId,
   });
 
   return buildPortfolioPublication({
@@ -498,6 +465,34 @@ afterEach(() => {
   vi.unstubAllEnvs();
   vi.unstubAllGlobals();
 });
+
+async function expectHoldingDetail(
+  state: Awaited<ReturnType<typeof setupPortfolio>>,
+  positionKey: string,
+) {
+  await expect(
+    state.owner.query(api.portfolio.holdingDetail, { positionKey }),
+  ).resolves.toEqual(
+    valuePortfolioPublication(state.publication.projection, quote, {
+      view: "holdingDetail",
+      positionKey,
+    }),
+  );
+}
+
+async function expectAssetDetail(
+  state: Awaited<ReturnType<typeof setupPortfolio>>,
+  assetClass: AssetClass,
+) {
+  await expect(
+    state.owner.query(api.portfolio.assetClassDetail, { assetClass }),
+  ).resolves.toEqual(
+    valuePortfolioPublication(state.publication.projection, quote, {
+      view: "assetClassDetail",
+      assetClass,
+    }),
+  );
+}
 
 describe("public portfolio reads", () => {
   it("serves post-cutover imports and policy updates to existing and new native sessions in isolated households", async () => {
@@ -864,7 +859,7 @@ describe("public portfolio reads", () => {
       expect(assetHolding?.xirr).toBe(detail?.holding.xirr);
     }
 
-    await commitAdditionalPortfolio(
+    await commitPortfolio(
       state,
       [
         holding({
@@ -894,7 +889,6 @@ describe("public portfolio reads", () => {
     expect(next.exited).toMatchObject([
       { accountName: "Broker A", symbol: "ALPHA" },
     ]);
-    expect(next.exited).toHaveLength(1);
     const brokerB = next.current.find((row) => row.accountName === "Broker B");
     if (!brokerB) throw new Error("Missing Broker B position");
 
@@ -932,27 +926,11 @@ describe("public portfolio reads", () => {
     ]);
 
     for (const position of state.publication.projection.positions) {
-      await expect(
-        state.owner.query(api.portfolio.holdingDetail, {
-          positionKey: position.positionKey,
-        }),
-      ).resolves.toEqual(
-        valuePortfolioPublication(state.publication.projection, quote, {
-          view: "holdingDetail",
-          positionKey: position.positionKey,
-        }),
-      );
+      await expectHoldingDetail(state, position.positionKey);
     }
 
     for (const assetClass of ["indian_stock", "mutual_fund"] as const) {
-      await expect(
-        state.owner.query(api.portfolio.assetClassDetail, { assetClass }),
-      ).resolves.toEqual(
-        valuePortfolioPublication(state.publication.projection, quote, {
-          view: "assetClassDetail",
-          assetClass,
-        }),
-      );
+      await expectAssetDetail(state, assetClass);
     }
   });
 
@@ -973,28 +951,10 @@ describe("public portfolio reads", () => {
         state.owner.query(api.portfolio.positions, {}),
       ).resolves.toEqual(expected.positions);
       for (const position of state.publication.projection.positions) {
-        await expect(
-          state.owner.query(api.portfolio.holdingDetail, {
-            positionKey: position.positionKey,
-          }),
-        ).resolves.toEqual(
-          valuePortfolioPublication(state.publication.projection, quote, {
-            view: "holdingDetail",
-            positionKey: position.positionKey,
-          }),
-        );
+        await expectHoldingDetail(state, position.positionKey);
       }
       for (const asset of state.publication.projection.assetClasses) {
-        await expect(
-          state.owner.query(api.portfolio.assetClassDetail, {
-            assetClass: asset.assetClass,
-          }),
-        ).resolves.toEqual(
-          valuePortfolioPublication(state.publication.projection, quote, {
-            view: "assetClassDetail",
-            assetClass: asset.assetClass,
-          }),
-        );
+        await expectAssetDetail(state, asset.assetClass);
       }
     },
   );
@@ -1054,38 +1014,13 @@ describe("public portfolio reads", () => {
       state.owner.query(api.portfolio.positions, {}),
     ).resolves.toEqual(expectedPositions);
     for (const position of state.publication.projection.positions) {
-      await expect(
-        state.owner.query(api.portfolio.holdingDetail, {
-          positionKey: position.positionKey,
-        }),
-      ).resolves.toEqual(
-        valuePortfolioPublication(state.publication.projection, quote, {
-          view: "holdingDetail",
-          positionKey: position.positionKey,
-        }),
-      );
+      await expectHoldingDetail(state, position.positionKey);
     }
     const suppressed = state.publication.projection.detailPositions?.[0];
     if (!suppressed) throw new Error("Missing suppressed test position");
-    await expect(
-      state.owner.query(api.portfolio.holdingDetail, {
-        positionKey: suppressed.positionKey,
-      }),
-    ).resolves.toEqual(
-      valuePortfolioPublication(state.publication.projection, quote, {
-        view: "holdingDetail",
-        positionKey: suppressed.positionKey,
-      }),
-    );
+    await expectHoldingDetail(state, suppressed.positionKey);
     for (const assetClass of ["indian_stock", "us_stock"] as const) {
-      await expect(
-        state.owner.query(api.portfolio.assetClassDetail, { assetClass }),
-      ).resolves.toEqual(
-        valuePortfolioPublication(state.publication.projection, quote, {
-          view: "assetClassDetail",
-          assetClass,
-        }),
-      );
+      await expectAssetDetail(state, assetClass);
     }
     expect(
       expectedPositions.current.find((item) => item.symbol === "ALPHA"),
@@ -1115,7 +1050,7 @@ describe("public portfolio reads", () => {
       metadata: { sourceSheet: "Group A" },
     });
     if (partialAlpha.kind !== "holding") throw new Error("Expected holding");
-    const partial = await commitAdditionalPortfolio(
+    const partial = await commitPortfolio(
       state,
       [
         {
@@ -1129,7 +1064,7 @@ describe("public portfolio reads", () => {
     expect(
       (await state.owner.query(api.portfolio.positions, {})).current,
     ).toHaveLength(2);
-    const overlapping = await commitAdditionalPortfolio(
+    const overlapping = await commitPortfolio(
       state,
       [
         holding({
@@ -1140,7 +1075,7 @@ describe("public portfolio reads", () => {
       partial.facts,
       3,
     );
-    const exited = await commitAdditionalPortfolio(
+    const exited = await commitPortfolio(
       state,
       [
         holding({
@@ -1191,7 +1126,7 @@ describe("public portfolio reads", () => {
         metadata: { sourceSheet: "NPS" },
       });
       const state = await setupPortfolio([portalFirst ? portal : workbook]);
-      const publication = await commitAdditionalPortfolio(
+      const publication = await commitPortfolio(
         state,
         [portalFirst ? workbook : portal],
         state.publication.facts,
@@ -1350,7 +1285,6 @@ describe("public portfolio reads", () => {
       holding({ accountName: "Fake Insurance", assetClass: "ulip" }),
     ]);
     const user = await state.owner.query(api.users.current, {});
-    if (!user) throw new Error("Missing test user");
 
     await state.t.run((ctx) =>
       ctx.db.insert("accounts", {
@@ -1371,6 +1305,65 @@ describe("public portfolio reads", () => {
       { name: "Fake Insurance", accountType: "ulip" },
       { name: "Fake Stocks", accountType: "indian_stock" },
     ]);
+  });
+
+  it.each(["missing", "duplicate"])(
+    "rejects a %s active summary",
+    async (reason) => {
+      const state = await setupPortfolio([holding()]);
+      await state.t.run(async (ctx) => {
+        const summary = await ctx.db.query("portfolioSummaries").unique();
+        if (!summary) throw new Error("Missing summary fixture");
+
+        if (reason === "missing") return ctx.db.delete(summary._id);
+        const { _id, _creationTime, ...copy } = summary;
+        await ctx.db.insert("portfolioSummaries", copy);
+      });
+      await expect(state.owner.query(api.portfolio.overview)).rejects.toThrow(
+        "Active portfolio summary is invalid",
+      );
+    },
+  );
+
+  it("stops at the history limit before decoding an oversized range", async () => {
+    const state = await setupPortfolio([holding(), transaction()]);
+    await state.t.run(async (ctx) => {
+      const version = await ctx.db.query("portfolioVersions").unique();
+      if (!version) throw new Error("Missing version fixture");
+
+      for (let index = 0; index < portfolioLimits.historyFacts; index++)
+        await ctx.db.insert("portfolioHistoryFacts", {
+          versionId: version._id,
+          kind: "transaction",
+          key: `overflow-${index}`,
+          factJson: "{}",
+        });
+    });
+    await expect(state.owner.query(api.portfolio.overview)).rejects.toThrow(
+      "Portfolio history read capacity exceeded",
+    );
+  }, 30000);
+
+  it("rejects one extra chunk in a holding scope instead of truncating it", async () => {
+    const state = await setupPortfolio([holding()]);
+    const positionKey = await state.t.run(async (ctx) => {
+      const position = await ctx.db.query("portfolioPositions").unique();
+      if (!position) throw new Error("Missing position fixture");
+      const maximum = Math.ceil(
+        portfolioLimits.historyScopeKeys / portfolioLimits.scopeChunkKeys,
+      );
+      for (let index = 1; index <= maximum; index++)
+        await ctx.db.insert("portfolioHistoryScopes", {
+          versionId: position.versionId,
+          key: position.historyScope,
+          index,
+          factIds: [],
+        });
+      return position.positionKey;
+    });
+    await expect(
+      state.owner.query(api.portfolio.holdingDetail, { positionKey }),
+    ).rejects.toThrow("Portfolio history scope capacity exceeded");
   });
 
   it("reads active versions created before indexed history metadata existed", async () => {
@@ -1462,6 +1455,17 @@ describe("public portfolio reads", () => {
   });
 });
 
+function datedReport(
+  date: string,
+  options: Parameters<typeof vestedWorkbook>[0] = {},
+) {
+  return parseExactImportFile(vestedWorkbook(options)).rows.map((row) =>
+    row.kind === "holding" || row.kind === "source_snapshot"
+      ? { ...row, sourceDate: date }
+      : row,
+  );
+}
+
 describe("Vested realized sale publication", () => {
   function report(
     date: string,
@@ -1469,13 +1473,7 @@ describe("Vested realized sale publication", () => {
     sales?: unknown[][],
     summary?: unknown[][],
   ) {
-    return parseExactImportFile(
-      vestedWorkbook({ holdings, sales, summary }),
-    ).rows.map((row) =>
-      row.kind === "holding" || row.kind === "source_snapshot"
-        ? { ...row, sourceDate: date }
-        : row,
-    );
+    return datedReport(date, { holdings, sales, summary });
   }
 
   const lots = [
@@ -1510,7 +1508,7 @@ describe("Vested realized sale publication", () => {
         ["OTHER", 1, 10, 11, 1],
       ]),
     );
-    let publication = await commitAdditionalPortfolio(
+    let publication = await commitPortfolio(
       state,
       report(
         "2025-03-01",
@@ -1541,7 +1539,7 @@ describe("Vested realized sale publication", () => {
       costBasis: "15",
       realizedPnl: "15",
     });
-    expect(detail?.holding.xirrDataQuality).not.toBe("exact_cashflows");
+    expect(detail?.holding.xirrDataQuality).toBe("insufficient_data");
     expect(
       (await state.owner.query(api.portfolio.overview, {})).performance
         .cashFlowCount,
@@ -1558,7 +1556,7 @@ describe("Vested realized sale publication", () => {
       "execution-2",
       "lot-3",
     ];
-    publication = await commitAdditionalPortfolio(
+    publication = await commitPortfolio(
       state,
       report(
         "2025-04-01",
@@ -1585,7 +1583,7 @@ describe("Vested realized sale publication", () => {
         .currentValue,
     ).toBe(880);
 
-    publication = await commitAdditionalPortfolio(
+    publication = await commitPortfolio(
       state,
       report("2025-04-01", [["OTHER", 1, 10, 11, 1]], [...lots, finalSale]),
       publication.facts,
@@ -1600,7 +1598,7 @@ describe("Vested realized sale publication", () => {
       )?.sales,
     ).toHaveLength(3);
 
-    publication = await commitAdditionalPortfolio(
+    publication = await commitPortfolio(
       state,
       report("2025-05-01", [
         ["FAKE", 2, 50, 60, 10],
@@ -1658,7 +1656,7 @@ describe("Vested realized sale publication", () => {
         })
       )?.sales,
     ).toHaveLength(3);
-    await commitAdditionalPortfolio(
+    await commitPortfolio(
       state,
       [...rows].reverse(),
       state.publication.facts,
@@ -1686,8 +1684,8 @@ describe("Vested realized sale publication", () => {
     const rows = report("2025-03-01", [["FAKE", 8, 80, 96, 16]], lots);
 
     const [first, second] = await Promise.all([
-      commitAdditionalPortfolio(state, rows, state.publication.facts, 2),
-      commitAdditionalPortfolio({ t: state.t, owner: other }, rows, [], 3),
+      commitPortfolio(state, rows, state.publication.facts, 2),
+      commitPortfolio({ t: state.t, owner: other }, rows, [], 3),
     ]);
     const key = first.projection.positions[0]?.positionKey;
     if (!key) throw new Error("Missing fake position");
@@ -1719,12 +1717,7 @@ describe("Vested realized sale publication", () => {
           : row,
     );
     const state = await setupPortfolio(rows);
-    await commitAdditionalPortfolio(
-      state,
-      saleRows,
-      state.publication.facts,
-      2,
-    );
+    await commitPortfolio(state, saleRows, state.publication.facts, 2);
     const key = state.publication.projection.positions.find(
       (position) => position.holding.row.symbol === "FAKE",
     )?.positionKey;
@@ -1788,10 +1781,8 @@ it("renames without changing import identity; archive immediately changes every 
       })
     ).holdings,
   ).toEqual([]);
-  const key = beforePositions.current[0]?.id;
-  if (!key) throw new Error("Missing position");
   expect(
-    await owner.query(api.portfolio.holdingDetail, { positionKey: key }),
+    await owner.query(api.portfolio.holdingDetail, { positionKey: renamedKey }),
   ).toBeNull();
   expect(
     await t.run(async (ctx) => ({
@@ -1809,7 +1800,7 @@ it("renames without changing import identity; archive immediately changes every 
   expect(
     (await owner.query(api.portfolio.positions)).current[0]?.accountName,
   ).toBe("Renamed portfolio");
-  await commitAdditionalPortfolio(
+  await commitPortfolio(
     { t, owner },
     [holding({ currentValue: 140, sourceDate: "2025-04-01" })],
     publication.facts,
@@ -1869,12 +1860,7 @@ it("archiving an unrelated account preserves duplicate transaction occurrences a
     transaction(),
     holding({ accountName: "Other", symbol: "BETA", instrumentName: "BETA" }),
   ]);
-  await commitAdditionalPortfolio(
-    state,
-    [transaction()],
-    state.publication.facts,
-    2,
-  );
+  await commitPortfolio(state, [transaction()], state.publication.facts, 2);
   const positions = await state.owner.query(api.portfolio.positions);
   const alpha = positions.current.find(
     (position) => position.symbol === "ALPHA",
@@ -2022,16 +2008,58 @@ it("keeps the full archived read model in publication asset-class order and repo
 });
 
 describe("durable complete source declarations", () => {
-  function report(
-    date: string,
-    options: Parameters<typeof vestedWorkbook>[0] = {},
-  ) {
-    return parseExactImportFile(vestedWorkbook(options)).rows.map((row) =>
-      row.kind === "holding" || row.kind === "source_snapshot"
-        ? { ...row, sourceDate: date }
-        : row,
+  const report = datedReport;
+
+  it("values a fully sold US account using only historical rates and keeps realized sales out of cash flows", async () => {
+    const state = await setupPortfolio(report("2025-01-01"));
+    const exited = await commitPortfolio(
+      state,
+      report("2025-02-02", {
+        holdings: [],
+        sales: [["FAKE", "2025-02-01", "2024-01-01", "10", "150", "100", "50"]],
+      }),
+      state.publication.facts,
+      2,
     );
-  }
+    const date = "2025-01-01";
+    const historical = { rate: "75", rateDate: date };
+    await state.t.run((ctx) =>
+      ctx.db.insert("historicalCurrencyRates", {
+        ...historical,
+        date,
+        provider: "frankfurter-ecb",
+        fetchedAt: quote.fetchedAt,
+      }),
+    );
+    const expected = valuePortfolioPublication(
+      exited.projection,
+      {
+        status: "unavailable",
+        historicalRates: { [date]: historical },
+      },
+      { view: "overview" },
+    );
+    await expect(state.owner.query(api.portfolio.overview)).resolves.toEqual(
+      expected,
+    );
+    await state.t.run(async (ctx) => {
+      const current = await ctx.db.query("currencyRates").unique();
+      if (!current) throw new Error("Missing current test quote");
+      await ctx.db.delete(current._id);
+    });
+    await expect(state.owner.query(api.portfolio.overview)).resolves.toEqual(
+      expected,
+    );
+    const full = await state.owner.run(async (ctx) => {
+      const active = await activePortfolio(ctx);
+      if (!active) throw new Error("Missing active portfolio");
+      return (await completeProjection(ctx, active)).projection;
+    });
+    expect(full.cashFlows).toEqual([]);
+    expect(
+      full.positions[0]?.transactions[0]?.row.metadata.realizedSale,
+    ).toMatchObject({ costBasis: "100", realizedPnl: "50" });
+  });
 
   it("publishes a sole-position full exit with exact sold lots, retains declarations through cleanup, and reenters", async () => {
     const state = await setupPortfolio(report("2025-01-01"));
@@ -2052,7 +2080,7 @@ describe("durable complete source declarations", () => {
       ],
       summary: [["FAKE", "10", "150.00001", "100.00001", "50"]],
     });
-    const exited = await commitAdditionalPortfolio(
+    const exited = await commitPortfolio(
       state,
       empty,
       state.publication.facts,
@@ -2097,7 +2125,7 @@ describe("durable complete source declarations", () => {
       [],
     );
 
-    await commitAdditionalPortfolio(
+    await commitPortfolio(
       state,
       report("2025-03-01", {
         holdings: [["FAKE", "1", "10.0001", "12.0002", "2.0001"]],
@@ -2139,7 +2167,7 @@ describe("durable complete source declarations", () => {
       batchId,
     });
     expect(repeated.status).toBe("committed");
-    await commitAdditionalPortfolio(
+    await commitPortfolio(
       state,
       rows,
       state.publication.facts,
@@ -2178,7 +2206,7 @@ describe("durable complete source declarations", () => {
       holdings: [],
       sales: sale,
     }).filter((row) => row.kind === "transaction");
-    const observed = await commitAdditionalPortfolio(
+    const observed = await commitPortfolio(
       state,
       salesOnly,
       state.publication.facts,
@@ -2188,7 +2216,7 @@ describe("durable complete source declarations", () => {
       (await state.owner.query(api.portfolio.positions)).current[0]
         ?.currentValue,
     ).toBe("120");
-    await commitAdditionalPortfolio(
+    await commitPortfolio(
       state,
       report("2025-02-02", {
         holdings: [["FAKE", "8", "80", "96", "16"]],
@@ -2217,7 +2245,7 @@ describe("durable complete source declarations", () => {
       sourceDate: "2025-01-01",
     });
     const state = await setupPortfolio([...report("2025-01-01"), independent]);
-    const empty = await commitAdditionalPortfolio(
+    const empty = await commitPortfolio(
       state,
       report("2025-02-01", { holdings: [] }),
       state.publication.facts,
@@ -2247,12 +2275,7 @@ describe("durable complete source declarations", () => {
       accountKey: independentAccount.id,
       isArchived: false,
     });
-    await commitAdditionalPortfolio(
-      state,
-      report("2025-01-15"),
-      empty.facts,
-      3,
-    );
+    await commitPortfolio(state, report("2025-01-15"), empty.facts, 3);
     expect(
       (await state.owner.query(api.portfolio.positions)).current,
     ).toMatchObject([{ symbol: "OTHER", currentValue: "300" }]);
@@ -2278,13 +2301,13 @@ describe("durable complete source declarations", () => {
     });
     await other.mutation(api.users.ensureCurrent);
     await Promise.all([
-      commitAdditionalPortfolio(
+      commitPortfolio(
         state,
         report("2025-02-01", { holdings: [] }),
         state.publication.facts,
         2,
       ),
-      commitAdditionalPortfolio(
+      commitPortfolio(
         { t: state.t, owner: other },
         report("2025-02-01"),
         [],
