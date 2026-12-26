@@ -55,10 +55,6 @@ function loadEnvFile() {
   return env;
 }
 
-function databaseUrl() {
-  return process.env.DATABASE_URL ?? loadEnvFile().DATABASE_URL;
-}
-
 function assertSafeToSeed(url) {
   if (envValue("ALLOW_FAKE_DEV_SEED") !== "1") {
     throw new Error("Set ALLOW_FAKE_DEV_SEED=1 to seed fake development data.");
@@ -84,18 +80,31 @@ async function upsertUser(sql, options) {
 }
 
 async function resetExistingFakeData(sql, appUserId) {
-  const households = await sql`
-    select household_id
-    from household_members
-    where user_id = ${appUserId}
+  const [household] = await sql`
+    select id, name from households where owner_user_id = ${appUserId} for update
+  `;
+  if (!household) return;
+
+  const id = household.id;
+  const markedAccounts = await sql`
+    select id from accounts where household_id = ${id} and metadata @> '{"fakeSeed":true}'
+  `;
+  if (household.name !== "Fake Dev Portfolio" || !markedAccounts.length) {
+    throw new Error("Refusing to reset a household without fake seed data");
+  }
+
+  // Real imports and viewer memberships can coexist with fixtures. Never cascade through them.
+  await sql`
+    delete from holding_snapshots
+    where household_id = ${id} and source_payload @> '{"fakeSeed":true}'
+      and account_id in ${sql(markedAccounts.map((account) => account.id))}
+  `;
+  await sql`
+    delete from portfolio_valuations
+    where household_id = ${id} and metadata @> '{"fakeSeed":true}'
   `;
 
-  for (const household of households) {
-    await sql`
-      delete from households
-      where id = ${household.household_id}
-    `;
-  }
+  return id;
 }
 
 async function createHousehold(sql, appUserId) {
@@ -127,8 +136,19 @@ async function createAccounts(sql, householdId) {
     ["Crypto", "Manual", "crypto", "INR"],
   ];
 
-  const accounts = {};
+  const seeded = await sql`
+    select id, name, provider from accounts
+    where household_id = ${householdId} and metadata @> '{"fakeSeed":true}'
+  `;
+  const accounts = Object.fromEntries(
+    seeded.map((account) => [
+      `${account.name}|${account.provider}`,
+      account.id,
+    ]),
+  );
   for (const [name, provider, accountType, currency] of accountRows) {
+    if (accounts[`${name}|${provider}`]) continue;
+
     const [account] = await sql`
       insert into accounts (
         household_id,
@@ -444,7 +464,7 @@ async function createPortfolioValuations(sql, householdId) {
 
 async function main() {
   const options = parseArgs();
-  const url = databaseUrl();
+  const url = envValue("DATABASE_URL");
   if (!url) throw new Error("DATABASE_URL is required");
   assertSafeToSeed(url);
 
@@ -453,11 +473,11 @@ async function main() {
   try {
     const result = await sql.begin(async (transaction) => {
       const appUserId = await upsertUser(transaction, options);
-      if (options.reset) {
-        await resetExistingFakeData(transaction, appUserId);
-      }
-
-      const householdId = await createHousehold(transaction, appUserId);
+      const resetId = options.reset
+        ? await resetExistingFakeData(transaction, appUserId)
+        : undefined;
+      const householdId =
+        resetId ?? (await createHousehold(transaction, appUserId));
       const accounts = await createAccounts(transaction, householdId);
       const instruments = await createInstruments(transaction);
       const holdingSnapshotCount = await createHoldingSnapshots(
@@ -503,7 +523,10 @@ async function latestFakeHoldingId(sql, householdId, instrumentId) {
   return holding.id;
 }
 
-main().catch((error) => {
-  console.error(`SEED_FAILED ${error.message}`);
-  process.exit(1);
-});
+module.exports = { resetExistingFakeData };
+
+if (require.main === module)
+  main().catch((error) => {
+    console.error(`SEED_FAILED ${error.message}`);
+    process.exit(1);
+  });

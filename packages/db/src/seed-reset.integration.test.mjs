@@ -1,0 +1,57 @@
+import { randomUUID } from "node:crypto";
+import postgres from "postgres";
+import { expect, it } from "vitest";
+import seed from "../../../scripts/seed-fake-dev-data.cjs";
+
+it.skipIf(!process.env.TEST_DATABASE_URL)(
+  "refreshes only the owner's marked fixtures, preserving mixed and shared portfolios",
+  async () => {
+    const sql = postgres(process.env.TEST_DATABASE_URL);
+    const owner = randomUUID();
+    const peer = randomUUID();
+    const rollback = new Error("discard fixtures");
+
+    try {
+      await expect(
+        sql.begin(async (tx) => {
+          await tx`insert into users (id, clerk_user_id) values (${owner}, ${owner}), (${peer}, ${peer})`;
+          const [mine, theirs] = await tx`
+        insert into households (name, owner_user_id)
+        values ('Fake Dev Portfolio', ${owner}), ('Shared', ${peer}) returning id`;
+          await tx`insert into household_members (household_id, user_id, role)
+        values (${mine.id}, ${owner}, 'owner'), (${theirs.id}, ${owner}, 'viewer')`;
+          const [fake, shared] = await tx`
+        insert into accounts (household_id, name, provider, account_type, metadata)
+        values (${mine.id}, 'Seed', 'Manual', 'other', '{"fakeSeed":true}'),
+               (${theirs.id}, 'Shared', 'Manual', 'other', '{}') returning id`;
+          const [instrument] =
+            await tx`insert into instruments (name,asset_class,currency) values ('Test','nps','INR') returning id`;
+          await tx`insert into holding_snapshots
+        (household_id,account_id,instrument_id,snapshot_date,invested_amount,current_value,source_payload)
+        values (${mine.id},${fake.id},${instrument.id},'2025-01-01',1,2,'{"fakeSeed":true}'),
+               (${mine.id},${fake.id},${instrument.id},'2025-02-01',2,3,'{}')`;
+
+          await expect(seed.resetExistingFakeData(tx, owner)).resolves.toBe(
+            mine.id,
+          );
+          expect(
+            await tx`select id from accounts where id = ${shared.id}`,
+          ).toHaveLength(1);
+          expect(
+            await tx`select role from household_members where user_id = ${owner} order by role`,
+          ).toEqual([{ role: "owner" }, { role: "viewer" }]);
+          expect(
+            await tx`select current_value::int as value from holding_snapshots where household_id = ${mine.id}`,
+          ).toEqual([{ value: 3 }]);
+          await expect(seed.resetExistingFakeData(tx, peer)).rejects.toThrow(
+            /Refusing to reset/,
+          );
+
+          throw rollback;
+        }),
+      ).rejects.toBe(rollback);
+    } finally {
+      await sql.end();
+    }
+  },
+);

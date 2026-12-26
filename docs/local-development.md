@@ -135,6 +135,8 @@ pnpm db:seed:fake -- --clerk-user-id "user_your_local_dev_clerk_id" --email "you
 
 Or set `SEED_CLERK_USER_ID` and `SEED_EMAIL` in `.env.local` and run `pnpm db:seed:fake -- --reset`.
 
+`--reset` refreshes marked seed snapshots and valuations in your own Fake Dev Portfolio. It preserves imported data, shared households and memberships. If you already own a different household, use a separate local Clerk ID.
+
 The seed creates fake holdings where older snapshots come from `Manual Workbook` and latest snapshots come from broker/manual sources, which verifies grouped value history.
 
 ## Run Web
