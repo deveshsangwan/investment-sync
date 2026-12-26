@@ -9,7 +9,7 @@ import { capacityError, portfolioLimits } from "./portfolioLimits";
 
 export async function accountPreferences(
   ctx: QueryCtx,
-  active: ActivePortfolio,
+  active: Pick<ActivePortfolio, "household">,
 ) {
   const accounts = await ctx.db
     .query("accounts")
