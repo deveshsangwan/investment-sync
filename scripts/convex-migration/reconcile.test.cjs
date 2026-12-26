@@ -448,3 +448,38 @@ test("consistently rehashed pending chunks must still equal the authoritative no
     "native.importBatches.batch.normalizedRowContent",
   );
 });
+
+test("archived metadata remains exact even below analytics tolerance", () => {
+  const findings = [];
+  compare(
+    [{ metadata: { xirr: 1e-8 } }],
+    [{ metadata: { xirr: 2e-8 } }],
+    "source.import_rows",
+    findings,
+  );
+  assert.deepEqual(
+    findings.map((f) => f.path),
+    ["source.import_rows[0].metadata.xirr"],
+  );
+});
+test("target export includes native-only writes, including an invite without any imported batches", async () => {
+  const { exportTarget } = require("./reconcile.cjs");
+  const writes = [
+    "householdInvites",
+    "householdAuditEvents",
+    "manualPolicies",
+    "historicalCurrencyRates",
+  ];
+  const { tables } = await exportTarget(
+    {
+      invoke: async (_method, { table }) => ({
+        isDone: true,
+        pageJson: JSON.stringify(
+          writes.includes(table) ? [{ _id: table }] : [],
+        ),
+      }),
+    },
+    "test-run",
+  );
+  for (const table of writes) assert.deepEqual(tables[table], [{ _id: table }]);
+});

@@ -2,7 +2,7 @@ export {
   buildPortfolioPublication,
   previewHoldingChanges,
 } from "./publication";
-export { valuePortfolioPublication } from "./valuation";
+export { timelinePoint, valuePortfolioPublication } from "./valuation";
 export { canonicalDecimal, decimalToDisplayNumber } from "./numeric";
 export {
   accountKey,
