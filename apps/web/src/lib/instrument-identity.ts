@@ -3,7 +3,7 @@ export type InstrumentIdentity = {
   background: string;
   foreground: string;
   isBranded: boolean;
-  mark?: "microsoft" | "hdfc" | "icici";
+  mark?: "microsoft" | "hdfc";
 };
 
 export function usesPictogram(assetClass: string) {
@@ -32,11 +32,7 @@ export function resolveInstrumentIdentity({
           normalized === "HDFCBANK" &&
           /hdfc/i.test(name)
         ? "hdfc"
-        : assetClass === "indian_stock" &&
-            normalized === "ICICIBANK" &&
-            /icici/i.test(name)
-          ? "icici"
-          : undefined;
+        : undefined;
 
   // These local illustrations aid recognition without a logo service. Require
   // both the investment category and issuer name before assigning a mark.

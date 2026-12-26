@@ -21,6 +21,19 @@ describe("instrument logo identifiers", () => {
     ).toEqual(["/isin/INE040A01034", "/ticker/HDFCBANK.NS"]);
   });
 
+  it("resolves ICICI holdings through the security and issuer registries", () => {
+    expect(paths({ assetClass: "indian_stock", symbol: "ICICIBANK" })).toEqual([
+      "/isin/INE090A01021",
+      "/ticker/ICICIBANK.NS",
+    ]);
+    expect(
+      paths({
+        assetClass: "mutual_fund",
+        name: "ICICI Prudential Equity Fund",
+      }),
+    ).toEqual(["/icicipruamc.com"]);
+  });
+
   it("does not send ambiguous Indian symbols to the default US market", () => {
     expect(
       paths({ assetClass: "indian_stock", symbol: "UNKNOWN-SECURITY" }),
@@ -135,17 +148,6 @@ describe("instrument logo identifiers", () => {
       expect(params.get("theme")).toBe(theme);
       expect(params.get("format")).toBe("png");
     }
-    const dark = instrumentLogoUrls(
-      { assetClass: "us_stock", symbol: "UBER" },
-      key,
-      "dark",
-    );
-    const light = instrumentLogoUrls(
-      { assetClass: "us_stock", symbol: "UBER" },
-      key,
-      "light",
-    );
-    expect(dark).not.toEqual(light);
   });
 
   it("asks for a real failure instead of the provider's generated placeholder", () => {
