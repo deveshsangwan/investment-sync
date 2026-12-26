@@ -152,7 +152,12 @@ function measurePublication() {
   const isolatedCpu = process.cpuUsage(isolatedCpuStart);
   const isolatedCpuMs = (isolatedCpu.user + isolatedCpu.system) / 1000;
   const isolatedWork = { ...work };
-  assert.deepEqual(timeline, publication.projection.timeline);
+  // Asset charts retain per-row display inputs before the first manual update.
+  // The overview instead stores only the exact totals for those same dates.
+  assert.deepEqual(
+    timeline.map(({ snapshotDate, totals }) => ({ snapshotDate, totals })),
+    publication.projection.timeline,
+  );
 
   return {
     builderMs,

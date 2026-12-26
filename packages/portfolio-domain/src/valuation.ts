@@ -244,9 +244,13 @@ function portfolioOverview(
         : exchange.fetchedAt.slice(0, 10),
     summary.asOfDate,
   );
+  const lastObservation = projection.timeline.at(-1);
+  const appendCurrent =
+    valuationDate &&
+    (!lastObservation || valuationDate >= lastObservation.snapshotDate);
   const timelineMissingRateDates: string[] = [];
   const historicalTimeline = projection.timeline.flatMap((point) => {
-    if (point.snapshotDate === valuationDate) return [];
+    if (appendCurrent && point.snapshotDate === valuationDate) return [];
 
     const hasUsd = point.totals.some(
       (total) =>
@@ -274,11 +278,10 @@ function portfolioOverview(
       timelinePoint(point, historicalRate, projection.hasExplicitValuations),
     ];
   });
-  const last = historicalTimeline.at(-1);
   let timeline = historicalTimeline;
 
   // The current quote belongs to its valuation date, never an older snapshot.
-  if (valuationDate && (!last || valuationDate >= last.snapshotDate)) {
+  if (appendCurrent) {
     timeline = [
       ...historicalTimeline,
       {
