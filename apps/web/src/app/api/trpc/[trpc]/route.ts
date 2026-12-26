@@ -2,15 +2,10 @@ import { appRouter, createApiContext } from "@investment-sync/api";
 import { auth } from "@clerk/nextjs/server";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 
-function getEmail(sessionClaims: unknown): string | null {
-  if (!sessionClaims || typeof sessionClaims !== "object") return null;
-  const claims = sessionClaims as { email?: string; email_address?: string };
-  return claims.email ?? claims.email_address ?? null;
-}
-
 async function handler(request: Request) {
   const session = await auth();
-  const email = getEmail(session.sessionClaims);
+  const email =
+    session.sessionClaims?.email ?? session.sessionClaims?.email_address;
 
   return fetchRequestHandler({
     endpoint: "/api/trpc",
@@ -20,7 +15,7 @@ async function handler(request: Request) {
       createApiContext({
         auth: {
           userId: session.userId,
-          email,
+          email: typeof email === "string" ? email : null,
         },
       }),
   });

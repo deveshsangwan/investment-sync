@@ -103,18 +103,8 @@ describe("source upload write freeze", () => {
     dependencies.ensureMembership.mockResolvedValue({ role: "owner" });
     const result = { importBatchId: "batch", rowCount: 1 };
     dependencies.runImportEffect.mockResolvedValue(result);
-    const body = new FormData();
-    body.set(
-      "file",
-      new File(["holdings"], "holdings.csv", { type: "text/csv" }),
-    );
 
-    const response = await POST(
-      new Request("http://localhost/api/imports/upload", {
-        method: "POST",
-        body,
-      }),
-    );
+    const response = await POST(uploadRequest());
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual(result);

@@ -21,5 +21,5 @@ export default clerkMiddleware(
 );
 
 export const config = {
-  matcher: ["/((?!_next|.*\\..*).*)", "/api/(.*)"],
+  matcher: ["/((?!_next|.*\\..*).*)", "/dashboard/holdings/:id", "/api/(.*)"],
 };
