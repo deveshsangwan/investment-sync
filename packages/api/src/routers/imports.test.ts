@@ -1,5 +1,6 @@
-import { describe, expect, it } from "vitest";
-import { TRPCError } from "@trpc/server";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Effect } from "effect";
+import * as imports from "../services/import-service";
 import type { ApiContext } from "../context";
 import type { MembershipContext } from "../services/membership";
 import { appRouter } from "../root";
@@ -23,33 +24,41 @@ function callerWithRole(role: string) {
     supabase: {} as ApiContext["supabase"],
   } satisfies ApiContext;
 
-  return appRouter.createCaller(ctx);
+  return { caller: appRouter.createCaller(ctx), membership };
 }
 
 describe("imports.commit role guard", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
   it("rejects non-owner members with FORBIDDEN", async () => {
-    const caller = callerWithRole("viewer");
+    const { caller } = callerWithRole("viewer");
+    const commit = vi.spyOn(imports, "commitImport");
 
     await expect(
       caller.imports.commit({
         importBatchId: "00000000-0000-0000-0000-000000000003",
       }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
+    expect(commit).not.toHaveBeenCalled();
   });
 
-  it("lets owners past the guard", async () => {
-    const caller = callerWithRole("owner");
+  it("passes the owner and requested batch to the commit service", async () => {
+    const { caller, membership } = callerWithRole("owner");
+    const importBatchId = "00000000-0000-0000-0000-000000000003";
+    const commit = vi
+      .spyOn(imports, "commitImport")
+      .mockReturnValue(Effect.succeed({ committed: 7 }));
 
-    // The empty `db` stub means commitImport itself blows up; all this asserts
-    // is that the failure is no longer the FORBIDDEN guard.
-    const error = await caller.imports
-      .commit({ importBatchId: "00000000-0000-0000-0000-000000000003" })
-      .then(
-        () => null,
-        (caught: unknown) => caught,
-      );
-
-    expect(error).not.toBeNull();
-    expect((error as TRPCError).code).not.toBe("FORBIDDEN");
+    await expect(caller.imports.commit({ importBatchId })).resolves.toEqual({
+      committed: 7,
+    });
+    expect(commit).toHaveBeenCalledOnce();
+    expect(commit).toHaveBeenCalledWith(
+      expect.objectContaining({ membership }),
+      membership,
+      importBatchId,
+    );
   });
 });

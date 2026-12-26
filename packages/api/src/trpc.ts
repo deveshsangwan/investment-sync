@@ -14,7 +14,11 @@ const t = initTRPC.context<ApiContext>().create({
 export const router = t.router;
 export const publicProcedure = t.procedure.use(({ type, next }) => {
   if (type === "mutation") {
-    assertProcedureWritesAllowed();
+    try {
+      assertSourceWritesAllowed();
+    } catch (error) {
+      rethrowProcedureError(error);
+    }
   }
 
   return next();
@@ -25,17 +29,7 @@ export const protectedProcedure = publicProcedure.use(async ({ ctx, next }) => {
     throw new TRPCError({ code: "UNAUTHORIZED" });
   }
 
-  const membership = await ensureMembership(ctx).catch((error: unknown) => {
-    if (error instanceof SourceWritesPausedError) {
-      throw new TRPCError({
-        code: "CONFLICT",
-        message: error.message,
-        cause: error,
-      });
-    }
-
-    throw error;
-  });
+  const membership = await ensureMembership(ctx).catch(rethrowProcedureError);
 
   return next({
     ctx: {
@@ -45,18 +39,14 @@ export const protectedProcedure = publicProcedure.use(async ({ ctx, next }) => {
   });
 });
 
-function assertProcedureWritesAllowed() {
-  try {
-    assertSourceWritesAllowed();
-  } catch (error) {
-    if (error instanceof SourceWritesPausedError) {
-      throw new TRPCError({
-        code: "CONFLICT",
-        message: error.message,
-        cause: error,
-      });
-    }
-
-    throw error;
+function rethrowProcedureError(error: unknown): never {
+  if (error instanceof SourceWritesPausedError) {
+    throw new TRPCError({
+      code: "CONFLICT",
+      message: error.message,
+      cause: error,
+    });
   }
+
+  throw error;
 }
