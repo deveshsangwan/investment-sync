@@ -34,7 +34,7 @@ import {
   holdingRow,
   requireTestDatabaseUrlInCi,
   resetDatabase,
-  testDatabase,
+  suiteDatabase,
   testDatabaseUrl,
   tickertapeCsv,
   transactionRow,
@@ -52,13 +52,7 @@ afterEach(() => {
 });
 
 describeDb("source write freeze", () => {
-  const database = testDatabase();
-
-  function getDatabase() {
-    if (!database) throw new Error("TEST_DATABASE_URL is required");
-
-    return database;
-  }
+  const getDatabase = suiteDatabase();
 
   beforeEach(async () => {
     vi.stubEnv("SOURCE_WRITES_PAUSED", "false");
