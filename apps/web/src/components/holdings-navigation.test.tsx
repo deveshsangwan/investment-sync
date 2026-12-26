@@ -51,15 +51,18 @@ function openApp(pathname: string) {
     rendered.rerender(app());
   }
 
-  // Next changes the address after a link's page renders, but before it renders
-  // a page reached with browser Back or Forward.
+  const entries: { pathname: string; state: unknown }[] = [];
+
   return {
     goTo(next: string) {
+      entries.push({ pathname: route.pathname, state: window.history.state });
+      window.history.pushState({}, "", next);
       show(next);
-      window.history.replaceState(null, "", next);
     },
     traverseTo(next: string) {
-      window.history.replaceState(null, "", next);
+      const entry = entries.pop();
+      expect(entry?.pathname).toBe(next);
+      window.history.replaceState(entry?.state, "", next);
       show(next);
     },
   };
@@ -149,4 +152,21 @@ it("returns from manual entry to the page that opened it", () => {
   ]);
   cleanup();
   expect(visit("/holdings/manual")).toEqual(["Holdings", "/holdings"]);
+});
+
+it("restores each visit to the same holding with its own origin", () => {
+  const app = openApp("/holdings");
+  act(() => screen.getByRole("button").click());
+  app.goTo(holding);
+  app.goTo("/dashboard/asset-class/mutual_fund");
+  app.goTo(holding);
+  expect(backLink()).toEqual([
+    "Mutual funds",
+    "/dashboard/asset-class/mutual_fund",
+  ]);
+  app.traverseTo("/dashboard/asset-class/mutual_fund");
+  app.traverseTo(holding);
+  expect(backLink()).toEqual(["Holdings", "/holdings"]);
+  app.traverseTo("/holdings");
+  expect(screen.getByRole("status").textContent).toBe("fake");
 });

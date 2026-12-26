@@ -37,7 +37,7 @@ export function PageLoading({ page }: { page: LoadingPage }) {
                 : "Accounts"
           }
           hasAmounts={page !== "accounts"}
-          action={<ImportStatementButton />}
+          action={<ImportStatementButton inHeader />}
         />
       ) : (
         <div

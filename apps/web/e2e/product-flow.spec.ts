@@ -67,8 +67,24 @@ test("signed identity uploads, parses, reviews, commits and sees exact multi-acc
 
   await signIn(page);
   await review(page);
-  await expect(page.getByText("FAKECO", { exact: true }).first()).toBeVisible();
+  await expect(
+    page.getByText("FAKECO", { exact: true }).filter({ visible: true }),
+  ).toBeVisible();
+  await expect(page.getByText("1 new · 0 updated · 0 unchanged")).toBeVisible();
+  await page.getByText("View all changes (1)").click();
+  await expect(
+    page.locator("details").getByText("FAKECO", { exact: true }),
+  ).toBeVisible();
+
+  const otherTab = await page.context().newPage();
+  await signIn(otherTab);
+  await otherTab.getByRole("button", { name: /^Review .*csv$/ }).click();
+  await expect(
+    otherTab.getByRole("heading", { name: "Review import" }),
+  ).toBeVisible();
   await apply(page);
+  await expect(importAnotherButton(otherTab)).toBeVisible();
+  await otherTab.close();
   await page
     .getByRole("button", { name: "Import another", exact: true })
     .click();
@@ -104,8 +120,45 @@ test("signed identity uploads, parses, reviews, commits and sees exact multi-acc
   await expect(
     page.getByText("Import your first portfolio file", { exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByRole("link", { name: "Import statement", exact: true }),
+  ).toHaveCount(1);
   const other = await clientFor("e2e_other");
   expect((await other.query(api.portfolio.overview, {})).holdings).toEqual([]);
+});
+
+test("repeated holding visits keep independent back links and list filters", async ({
+  page,
+}) => {
+  await signIn(page);
+  await page.getByRole("link", { name: "Holdings", exact: true }).click();
+  await page.getByRole("searchbox").fill("FAKECO");
+  await page
+    .locator('a[href^="/dashboard/holdings/"]')
+    .filter({ hasText: "FAKECO" })
+    .first()
+    .click();
+  await page.getByRole("link", { name: "Indian stocks", exact: true }).click();
+  await page
+    .locator('a[href^="/dashboard/holdings/"]')
+    .filter({ hasText: "FAKECO" })
+    .first()
+    .click();
+  const back = page.locator("main a").first();
+  await expect(back).toHaveText("Indian stocks");
+  await page.goBack();
+  await expect(
+    page.getByRole("heading", { name: "Indian stocks", exact: true }),
+  ).toBeVisible();
+  await page.goBack();
+  await expect(back).toHaveText("Holdings");
+  await page.goForward();
+  await page.goForward();
+  await expect(back).toHaveText("Indian stocks");
+  await page.goBack();
+  await page.goBack();
+  await back.click();
+  await expect(page.getByRole("searchbox")).toHaveValue("FAKECO");
 });
 
 test("duplicate file commits from independent browser sessions cannot double the portfolio", async ({
@@ -159,7 +212,7 @@ test("duplicate file commits from independent browser sessions cannot double the
   }
 });
 
-test("a pending import reopens for review from history without being applied", async ({
+test("a staged duplicate reopened from history cannot be applied again", async ({
   page,
 }) => {
   await signIn(page);
@@ -173,11 +226,12 @@ test("a pending import reopens for review from history without being applied", a
 
   await pending.getByRole("button", { name: /^Review / }).click();
   await expect(
-    page.getByRole("heading", { name: "Review import" }),
+    page.getByRole("heading", { name: "Already imported" }),
   ).toBeInViewport();
   await expect(
     page.getByRole("button", { name: "Apply import", exact: true }),
-  ).toBeVisible();
+  ).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Try again" })).toHaveCount(0);
   await expect(pending).toHaveCount(1);
 });
 
@@ -284,6 +338,9 @@ test("viewer sees history but upload and commit are rejected by the actual backe
   const batch = history.page.find((item) => item.status === "parsed");
   if (!batch)
     throw new Error("Expected duplicate parsed batch from previous scenario");
+  await expect(
+    client.query(api.imports.review, { batchId: batch.id }),
+  ).rejects.toThrow();
   await expect(
     client.mutation(api.imports.commit, { batchId: batch.id }),
   ).rejects.toThrow();
@@ -452,7 +509,9 @@ test("owner manages archived accounts and email-bound invitations while shared v
       [],
     );
     await sharedPage
-      .getByRole("button", { name: /My Portfolio \(viewer\)/ })
+      .getByRole("button", {
+        name: /Shared by e2e_owner@example.invalid \(viewer\)/,
+      })
       .click();
     await expect(
       sharedPage.getByText("Shared stock account", { exact: true }),
@@ -548,6 +607,10 @@ test("reported sale lots survive sole-position liquidation, overlap, reentry and
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     buffer: Buffer.from(workbook.content),
   });
+  await page.getByRole("button", { name: "View all file rows" }).click();
+  await expect(
+    page.getByText("Complete snapshot", { exact: true }),
+  ).toBeVisible();
   await apply(page);
   await page.getByRole("link", { name: "View portfolio", exact: true }).click();
   await page
@@ -722,6 +785,7 @@ test("reported sale lots survive sole-position liquidation, overlap, reentry and
       "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
     buffer: Buffer.from(empty.content),
   });
+  await expect(page.getByText("1 holding will be marked exited")).toBeVisible();
   await expect(
     page.getByText("Complete snapshot", { exact: true }),
   ).toBeVisible();
@@ -743,6 +807,17 @@ test("reported sale lots survive sole-position liquidation, overlap, reentry and
       })
     )?.sales,
   ).toEqual(soldDetail?.sales);
+  await page.getByRole("link", { name: "Holdings", exact: true }).click();
+  await page.getByRole("button", { name: "View exited" }).click();
+  await expect(
+    page.getByRole("columnheader", { name: "Last recorded value" }),
+  ).toBeVisible();
+  await expect(page.getByText("Current value", { exact: true })).toHaveCount(0);
+  await page.getByRole("radio", { name: "All 1" }).check();
+  await expect(
+    page.getByText("Current value (excludes exited positions)"),
+  ).toBeVisible();
+
   const independent = await clientFor("e2e_owner");
   expect(
     (await independent.query(api.portfolio.positions, {})).current,

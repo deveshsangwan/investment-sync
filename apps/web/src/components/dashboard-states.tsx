@@ -76,7 +76,7 @@ export function EmptyPortfolio() {
       description="Upload a Tickertape, Vested or NPS statement, or your investment workbook. You can also add a ULIP by hand."
       action={
         <div className="flex flex-wrap gap-2">
-          <Button variant="secondary" asChild>
+          <Button asChild>
             <Link href="/uploads">
               Import statement
               <ArrowRight className="size-4" />

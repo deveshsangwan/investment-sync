@@ -38,18 +38,7 @@ import type {
 export function buildPortfolioPublication(
   input: PublicationInput,
 ): PortfolioPublication {
-  const batch = input.batch;
-  const incoming =
-    batch?.rows.map((row, index) => ({
-      row,
-      provenance: {
-        batchId: batch.id,
-        parserVersion: batch.parserVersion,
-        sequence: batch.sequence,
-        fallbackDate: batch.fallbackDate,
-        rowNumber: index + 1,
-      },
-    })) ?? [];
+  const incoming = incomingFacts(input.batch);
   const factsByKey = new Map<string, PortfolioFact>();
   const newFactKeys = new Set<string>();
 
@@ -209,6 +198,85 @@ export function buildPortfolioPublication(
       ),
     ),
   };
+}
+
+function incomingFacts(batch: PublicationInput["batch"]): PortfolioFact[] {
+  if (!batch) return [];
+
+  return batch.rows.map((row, index) => ({
+    row,
+    provenance: {
+      batchId: batch.id,
+      parserVersion: batch.parserVersion,
+      sequence: batch.sequence,
+      fallbackDate: batch.fallbackDate,
+      rowNumber: index + 1,
+    },
+  }));
+}
+
+// Use the same ordering, source precedence and complete-report rules as publication.
+// Reviewing current positions does not require computing timelines or returns.
+export function previewHoldingChanges({
+  existingFacts,
+  batch,
+}: PublicationInput) {
+  const incoming = incomingFacts(batch);
+  const touched = new Set(
+    incoming.flatMap(({ row }) =>
+      row.kind === "holding" ? [canonicalPositionKey(row)] : [],
+    ),
+  );
+
+  function currentPositions(facts: PortfolioFact[]) {
+    const { holdings, sourceSnapshots } = resolveFacts(
+      facts.sort(compareFacts),
+    );
+    const { current } = selectPositions(
+      eligibleSnapshots(holdings),
+      sourceSnapshots,
+    );
+
+    return new Map(
+      current.map((holding) => [holding.canonicalPositionKey, holding]),
+    );
+  }
+
+  const before = currentPositions([...existingFacts]);
+  const after = currentPositions([...existingFacts, ...incoming]);
+  const changes = [];
+
+  for (const [key, previous] of before) {
+    if (!after.has(key))
+      changes.push({ status: "exited" as const, holding: previous, previous });
+  }
+
+  for (const [key, holding] of after) {
+    const previous = before.get(key);
+
+    if (!previous) {
+      changes.push({ status: "new" as const, holding, previous });
+      continue;
+    }
+
+    const unchanged =
+      previous.row.currentValue === holding.row.currentValue &&
+      previous.row.investedAmount === holding.row.investedAmount &&
+      previous.row.quantity === holding.row.quantity &&
+      previous.row.pnlAmount === holding.row.pnlAmount &&
+      previous.row.pnlPercent === holding.row.pnlPercent &&
+      previous.accountKey === holding.accountKey;
+
+    if (unchanged && !touched.has(key)) continue;
+
+    changes.push({
+      status: unchanged ? ("unchanged" as const) : ("updated" as const),
+      holding,
+      previous,
+    });
+  }
+
+  return changes;
 }
 
 function resolveFacts(facts: PortfolioFact[]) {

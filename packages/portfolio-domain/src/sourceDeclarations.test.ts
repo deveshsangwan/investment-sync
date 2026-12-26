@@ -6,6 +6,7 @@ import {
 import { vestedWorkbook } from "../../importers/src/vested-fixtures";
 import {
   buildPortfolioPublication,
+  previewHoldingChanges,
   valuePortfolioPublication,
   type PortfolioFact,
 } from "./index";
@@ -31,6 +32,49 @@ function report(
 const sale = ["FAKE", "2025-02-01", "2024-01-01", "10", "150", "100", "50"];
 
 describe("complete source snapshot declarations", () => {
+  it("previews new, changed, unchanged and omitted positions without closing positions on backfill", () => {
+    const existing = report("2025-02-01", {
+      holdings: [
+        ["KEPT", 10, 100, 120, 20],
+        ["CHANGED", 10, 100, 120, 20],
+        ["MISSING", 10, 100, 120, 20],
+      ],
+    });
+    const parsed = parseExactImportFile(
+      vestedWorkbook({
+        holdings: [
+          ["KEPT", 10, 100, 120, 20],
+          ["CHANGED", 10, 100, 130, 30],
+          ["ADDED", 10, 100, 120, 20],
+        ],
+      }),
+    );
+
+    function preview(fallbackDate: string) {
+      return previewHoldingChanges({
+        existingFacts: existing.facts,
+        batch: {
+          id: "second",
+          sequence: 2,
+          fallbackDate,
+          rows: parsed.rows,
+          parserVersion: parsed.parserVersion,
+        },
+      }).map((change) => [change.holding.row.instrumentName, change.status]);
+    }
+
+    expect(preview("2025-03-01")).toEqual([
+      ["MISSING", "exited"],
+      ["ADDED", "new"],
+      ["CHANGED", "updated"],
+      ["KEPT", "unchanged"],
+    ]);
+    expect(preview("2025-01-01")).toEqual([
+      ["CHANGED", "unchanged"],
+      ["KEPT", "unchanged"],
+    ]);
+  });
+
   it("closes the sole position from a valid empty report while retaining reported sale lots and holding history", () => {
     const first = report("2025-01-01");
     const second = report(

@@ -26,7 +26,7 @@ export function SettingsClient() {
       <PageHeader
         title="Accounts"
         hasAmounts={false}
-        action={<ImportStatementButton />}
+        action={<ImportStatementButton inHeader />}
       />
 
       <ConvexSessionGate loading={<SettingsSkeleton />}>

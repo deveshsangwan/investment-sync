@@ -10,6 +10,7 @@ import {
 } from "@/components/instrument-identity";
 import {
   Activity,
+  Info,
   ChevronDown,
   ChevronRight,
   ArrowDownRight,
@@ -50,7 +51,7 @@ import {
   qualityLabel,
   sourceLabel,
 } from "@/lib/format";
-import { describeSnapshotDates } from "@/lib/snapshot-dates";
+import type { DatedHolding } from "@/lib/snapshot-dates";
 import { cn } from "@/lib/utils";
 import { api } from "@investment-sync/backend/api";
 import { useCachedQuery } from "@/app/query-cache-provider";
@@ -98,9 +99,6 @@ function DashboardData() {
         : exchange.fetchedAt.slice(0, 10),
     holdingsDate,
   );
-  const hasOlderHoldings = holdings.some(
-    (holding) => holding.snapshotDate !== valuationDate,
-  );
   const topHoldings = [...holdings]
     .sort((left, right) => right.currentValueInInr - left.currentValueInInr)
     .slice(0, 5);
@@ -119,17 +117,11 @@ function DashboardData() {
               value={summary.currentValue}
               className="text-4xl font-semibold tracking-tight sm:text-5xl"
             />
-            <p className="mt-3 text-sm text-muted-foreground">
-              Total value
-              {valuationDate
-                ? ` as of ${formatDate(valuationDate)}`
-                : ", date unavailable"}
-            </p>
-            {hasOlderHoldings ? (
-              <p className="mt-1 text-xs text-muted-foreground">
-                Holdings {describeSnapshotDates(holdings)}
-              </p>
-            ) : null}
+            <ValuationDates
+              holdings={holdings}
+              valuationDate={valuationDate}
+              rates={summary.exchangeRates}
+            />
           </div>
           <StatRail>
             <RailStat
@@ -437,6 +429,91 @@ function DashboardData() {
   );
 }
 
+function ValuationDates({
+  holdings,
+  valuationDate,
+  rates,
+}: {
+  holdings: readonly DatedHolding[];
+  valuationDate: string | null;
+  rates: readonly { rate: number; fetchedAt: string; isStale: boolean }[];
+}) {
+  const accounts = new Map<
+    string,
+    { name: string; oldest: string; latest: string }
+  >();
+
+  for (const { accountId, accountName, snapshotDate } of holdings) {
+    const account = accounts.get(accountId);
+
+    if (!account) {
+      accounts.set(accountId, {
+        name: accountName,
+        oldest: snapshotDate,
+        latest: snapshotDate,
+      });
+      continue;
+    }
+
+    if (snapshotDate < account.oldest) account.oldest = snapshotDate;
+    if (snapshotDate > account.latest) account.latest = snapshotDate;
+  }
+
+  const ordered = [...accounts.values()].sort((a, b) =>
+    a.oldest.localeCompare(b.oldest),
+  );
+  const oldest = ordered[0]?.oldest;
+  const hasOlder = oldest && valuationDate && oldest < valuationDate;
+  const hasRange = ordered.some((account) => account.latest !== oldest);
+
+  return (
+    <div className="mt-3 text-muted-foreground">
+      <p className="text-sm">
+        Portfolio value ·{" "}
+        {valuationDate ? formatDate(valuationDate) : "Date unavailable"}
+      </p>
+      {hasOlder || rates.length > 0 ? (
+        <details className="mono-disclosure mt-1 text-xs">
+          <summary className="flex min-h-9 cursor-pointer items-center gap-1.5 hover:text-foreground">
+            <Info aria-hidden="true" className="size-3.5" />
+            {hasOlder
+              ? `${hasRange ? "Some holdings" : "Holdings"} are from ${formatDate(oldest)}`
+              : "Valuation details"}
+            <ChevronDown className="size-3.5" aria-hidden="true" />
+          </summary>
+          <dl className="max-w-sm divide-y">
+            {ordered.map((account, index) => (
+              <div key={index} className="flex justify-between gap-4 py-2">
+                <dt className="min-w-0 wrap-break-word text-foreground">
+                  {account.name}
+                </dt>
+                <dd className="number text-right">
+                  {formatDate(account.oldest)}
+                  {account.latest !== account.oldest &&
+                    ` – ${formatDate(account.latest)}`}
+                </dd>
+              </div>
+            ))}
+            {rates.map((rate) => (
+              <div
+                key={rate.fetchedAt}
+                className="flex justify-between gap-4 py-2"
+              >
+                <dt className="text-foreground">
+                  USD/INR{rate.isStale ? " (stale)" : ""}
+                </dt>
+                <dd className="number text-right">
+                  {rate.rate} · {formatDate(rate.fetchedAt.slice(0, 10))}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 function LatestImportSummary() {
   const latestCommittedImport = useCachedQuery(api.imports.latestCommitted);
 
@@ -455,7 +532,9 @@ function LatestImportSummary() {
 }
 
 function DashboardHeader() {
-  return <PageHeader title="Portfolio" action={<ImportStatementButton />} />;
+  return (
+    <PageHeader title="Portfolio" action={<ImportStatementButton inHeader />} />
+  );
 }
 
 function ImportSummary({

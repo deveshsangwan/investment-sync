@@ -190,7 +190,7 @@ function HoldingContent({ data }: { data: NonNullable<HoldingDetail> }) {
   const { holding } = data;
   if (!holding) return null;
 
-  const pnlAmount = Number(holding.pnlAmount ?? 0);
+  const pnlAmount = numberOrUndefined(holding.pnlAmount);
   const canReportSales = !data.npsDetails && !holding.manualPolicyId;
   const emptyTransactions = transactionEmptyState(
     Boolean(data.npsDetails),
@@ -234,7 +234,11 @@ function HoldingContent({ data }: { data: NonNullable<HoldingDetail> }) {
                 : "Last snapshot gain or loss"
             }
             value={
-              <Money value={pnlAmount} currency={holding.currency} signed />
+              pnlAmount === undefined ? (
+                "N/A"
+              ) : (
+                <Money value={pnlAmount} currency={holding.currency} signed />
+              )
             }
             tone={toneOf(pnlAmount)}
           />

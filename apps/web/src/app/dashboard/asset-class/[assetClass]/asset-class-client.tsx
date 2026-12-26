@@ -238,7 +238,9 @@ function PositionsSection({
                 <TableRow>
                   <TableHead>Holding</TableHead>
                   <TableHead>{exited ? "Last seen" : "Account"}</TableHead>
-                  <TableHead className="text-right">Value</TableHead>
+                  <TableHead className="text-right">
+                    {exited ? "Last recorded value" : "Value"}
+                  </TableHead>
                   <TableHead className="text-right">Gain or loss</TableHead>
                   <TableHead className="text-right">Return</TableHead>
                   {exited ? null : (
@@ -392,7 +394,7 @@ function PositionCard({
         className="text-xs"
       />
       <span className="number col-span-2 text-xs text-muted-foreground">
-        {exited ? "Last seen " : "Priced "}
+        {exited ? "Last recorded value as of " : "Priced "}
         {formatDate(holding.snapshotDate)}
       </span>
     </Link>

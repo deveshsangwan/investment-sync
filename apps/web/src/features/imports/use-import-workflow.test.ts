@@ -54,6 +54,15 @@ describe("import publication tracking", () => {
 });
 
 describe("import operation failures", () => {
+  it("distinguishes duplicate commits from other conflicts", () => {
+    expect(errorMessage(new ConvexError({ code: "DUPLICATE_IMPORT" }))).toBe(
+      duplicateImportMessage,
+    );
+    expect(errorMessage(new ConvexError({ code: "CONFLICT" }))).toBe(
+      "The data has changed. Reload and try again.",
+    );
+  });
+
   it("does not display network or provider messages", () => {
     expect(errorMessage(new Error("fake private storage URL"))).toBe(
       "The import could not be completed. Please try again.",

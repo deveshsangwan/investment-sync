@@ -7,7 +7,7 @@ import { api } from "@investment-sync/backend/api";
 import { useCachedQuery } from "../../app/query-cache-provider";
 import { Panel } from "../../components/portfolio-ui";
 import { Button } from "../../components/ui/button";
-import { formatDate, labelize } from "../../lib/format";
+import { formatExpiry, labelize } from "../../lib/format";
 import { OperationMessage } from "./operation-message";
 import {
   managementInputClass,
@@ -35,6 +35,7 @@ export function HouseholdManagement({ current }: { current: Current }) {
               {households.map((household) => (
                 <Button
                   key={household.id}
+                  className="h-auto min-h-11 max-w-full whitespace-normal wrap-anywhere"
                   size="sm"
                   variant={household.isCurrent ? "secondary" : "outline"}
                   disabled={household.isCurrent || operation.isPending}
@@ -45,8 +46,10 @@ export function HouseholdManagement({ current }: { current: Current }) {
                     )
                   }
                 >
-                  {household.name} ({household.role})
-                  {household.isCurrent ? " · Current" : ""}
+                  {household.role === "viewer" && household.ownerEmail
+                    ? `Shared by ${household.ownerEmail}`
+                    : household.name}{" "}
+                  ({household.role}){household.isCurrent ? " · Current" : ""}
                 </Button>
               ))}
             </div>
@@ -295,7 +298,7 @@ function InvitationManagement() {
               <div className="min-w-0 text-sm">
                 <p className="break-all">{invite.email}</p>
                 <p className="mt-1 text-xs text-muted-foreground">
-                  Expires {formatDate(invite.expiresAt)}
+                  Expires {formatExpiry(invite.expiresAt)}
                 </p>
               </div>
               <Button

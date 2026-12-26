@@ -37,6 +37,7 @@ export const list = query({
     v.object({
       id: v.id("households"),
       name: v.string(),
+      ownerEmail: v.union(v.string(), v.null()),
       role: roleValidator,
       isCurrent: v.boolean(),
     }),
@@ -61,6 +62,9 @@ export const list = query({
         return {
           id: memberHousehold._id,
           name: memberHousehold.name,
+          ownerEmail:
+            (await ctx.db.get("users", memberHousehold.ownerUserId))?.email ??
+            null,
           role: entry.role,
           isCurrent: memberHousehold._id === household._id,
         };

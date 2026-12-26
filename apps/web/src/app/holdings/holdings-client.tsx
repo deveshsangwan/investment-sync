@@ -62,7 +62,10 @@ const controlClass =
 export function HoldingsClient() {
   return (
     <PageShell>
-      <PageHeader title="Holdings" action={<ImportStatementButton />} />
+      <PageHeader
+        title="Holdings"
+        action={<ImportStatementButton inHeader />}
+      />
       <ConvexSessionGate
         loading={<PortfolioContentSkeleton variant="holdings" />}
       >
@@ -159,7 +162,6 @@ function HoldingsData() {
     setAssetClass("all");
     setAccount("all");
     setCurrency("all");
-    setStatus("current");
     setSort("value");
   };
 
@@ -173,14 +175,22 @@ function HoldingsData() {
     <>
       <section className="mb-6 flex flex-col gap-4 border-b border-border/80 pb-5 sm:flex-row sm:items-end sm:justify-between">
         <div className="min-w-0">
-          <p className="text-xs text-muted-foreground">Current value</p>
+          <p className="text-xs text-muted-foreground">
+            {status === "exited"
+              ? "Exited positions"
+              : status === "all"
+                ? "Current value (excludes exited positions)"
+                : "Current value"}
+          </p>
           <p className="number mt-1 text-lg font-semibold">
-            {formatInr(
-              positions.current.reduce(
-                (total, item) => total + item.currentValueInInr,
-                0,
-              ),
-            )}
+            {status === "exited"
+              ? positions.exited.length
+              : formatInr(
+                  positions.current.reduce(
+                    (total, item) => total + item.currentValueInInr,
+                    0,
+                  ),
+                )}
           </p>
         </div>
         <SegmentedControl
@@ -291,6 +301,12 @@ function HoldingsData() {
         </CardContent>
       </Card>
 
+      {status !== "current" && positions.exited.length > 0 && (
+        <p className="mb-3 text-xs text-muted-foreground">
+          Exited positions show their last recorded value and return. Sale
+          proceeds may differ.
+        </p>
+      )}
       {visiblePositions.length === 0 ? (
         <EmptyState
           icon={BriefcaseBusiness}
@@ -323,7 +339,9 @@ function HoldingsData() {
                 <TableRow>
                   <TableHead>Holding</TableHead>
                   <TableHead>Account</TableHead>
-                  <TableHead>Value</TableHead>
+                  <TableHead>
+                    {status === "exited" ? "Last recorded value" : "Value"}
+                  </TableHead>
                   <TableHead>P&amp;L</TableHead>
                   <TableHead>Return</TableHead>
                   <TableHead className="hidden lg:table-cell">As of</TableHead>
@@ -332,6 +350,7 @@ function HoldingsData() {
               <TableBody>
                 {visiblePositions.map((position) => (
                   <PositionTableRow
+                    isMixed={status === "all"}
                     onOpen={rememberView}
                     key={`${position.id}-${position.isExited}`}
                     position={position}
@@ -357,9 +376,11 @@ function HoldingsData() {
 
 function PositionTableRow({
   position,
+  isMixed,
   onOpen,
 }: {
   position: Position;
+  isMixed: boolean;
   onOpen: () => void;
 }) {
   const { formatInr } = useAmountFormatters();
@@ -392,6 +413,11 @@ function PositionTableRow({
       </TableCell>
       <TableCell className="number font-medium">
         {formatInr(position.currentValueInInr)}
+        {isMixed && position.isExited && (
+          <span className="mt-1 block text-xs font-normal text-muted-foreground">
+            Last recorded value
+          </span>
+        )}
       </TableCell>
       <TableCell>
         <Outcome amount={position.pnlAmountInInr} />
@@ -429,7 +455,12 @@ function PositionCard({
           exchange={position.exchange}
           assetClass={position.assetClass}
         />
-        <p className="number shrink-0 font-semibold">
+        <p className="number shrink-0 text-right font-semibold">
+          {position.isExited && (
+            <span className="block text-xs font-normal text-muted-foreground">
+              Last recorded value
+            </span>
+          )}
           {formatInr(position.currentValueInInr)}
         </p>
       </div>

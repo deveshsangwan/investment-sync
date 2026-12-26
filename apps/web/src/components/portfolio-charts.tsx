@@ -277,7 +277,8 @@ export function buildTimelineDefinition(
           size: 0,
           padding: 10,
           values: times,
-          format: (time: number) => formatDate(time),
+          format: (time: number) =>
+            formatDate(new Date(time).toISOString().slice(0, 10)),
         },
         tickLabels: {
           thin: { minGap: 16, priority: "ends" },
@@ -318,7 +319,11 @@ export function buildTimelineDefinition(
     tooltip: {
       use: tooltip,
       items: [
-        { channel: "x", text: (point) => formatDate(point.xValue) },
+        {
+          channel: "x",
+          text: (point) =>
+            formatDate(new Date(point.xValue).toISOString().slice(0, 10)),
+        },
         { channel: "y", text: (point) => formatInr(point.yValue) },
         "group",
       ],

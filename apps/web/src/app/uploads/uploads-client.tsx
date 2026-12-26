@@ -1,10 +1,18 @@
 "use client";
 
 import { useRef, useState, type DragEvent } from "react";
+import type { FunctionReturnType } from "convex/server";
 import { api, type Id } from "@investment-sync/backend/api";
 import { publicImportLimits } from "@investment-sync/backend/import-limits";
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { Check, FileSpreadsheet, LoaderCircle, Upload, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  FileSpreadsheet,
+  LoaderCircle,
+  Upload,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useAmountsVisibility } from "@/components/amounts";
 import {
@@ -24,6 +32,7 @@ import {
   formatDate,
   formatFileSize,
   formatQuantity,
+  formatUnitPrice,
   labelize,
   sourceLabel,
 } from "@/lib/format";
@@ -38,6 +47,10 @@ import { ConvexSessionGate } from "../convex-provider";
 import { ConvexQueryBoundary } from "@/components/convex-query-boundary";
 
 type FlowStep = "select" | "review" | "apply" | "done";
+type ImportReview = Extract<
+  FunctionReturnType<typeof api.imports.review>,
+  { duplicate: false }
+>;
 type PreviewRow = Record<string, unknown>;
 
 interface ImportPreview {
@@ -142,7 +155,13 @@ export function UploadsClient() {
     ? importPreview(workflow.batch, workflow.previewRows)
     : null;
   const visibleStep =
-    step === "apply" && workflow.batch?.status === "committed" ? "done" : step;
+    workflow.batch?.status === "committed"
+      ? "done"
+      : isPublishing
+        ? "apply"
+        : step;
+  const isDuplicate =
+    workflow.review?.duplicate || workflow.error === duplicateImportMessage;
   const failedBatch =
     workflow.batch?.status === "failed" ? workflow.batch : null;
   const parseError =
@@ -208,15 +227,24 @@ export function UploadsClient() {
     importBatchId: Id<"importBatches">,
     publicationAttempt: number,
   ) => {
-    if (!hasUploadPermission || isBusy) return;
+    if (
+      !hasUploadPermission ||
+      isBusy ||
+      !workflow.review ||
+      workflow.review.duplicate ||
+      workflow.previewError
+    )
+      return;
 
     workflow.selectBatch(importBatchId);
     setAppliedRowCount(null);
     setStep("apply");
-    void workflow.apply(importBatchId, publicationAttempt).then((result) => {
-      if (result?.status === "committed")
-        setAppliedRowCount(preview?.rowCount ?? null);
-    });
+    void workflow
+      .apply(importBatchId, publicationAttempt, workflow.review.sequence)
+      .then((result) => {
+        if (result?.status === "committed")
+          setAppliedRowCount(preview?.rowCount ?? null);
+      });
   };
 
   // The history sits well below the flow, so bring the flow back into view.
@@ -407,13 +435,32 @@ export function UploadsClient() {
           visibleStep === "review" &&
           preview &&
           workflow.batch?.status === "parsed" ? (
-            <ReviewImport
-              preview={preview}
-              onChooseAnother={chooseAnotherFile}
-              onApply={() =>
-                handleApply(preview.importBatchId, preview.publicationAttempt)
-              }
-            />
+            isDuplicate || workflow.previewError ? (
+              <Panel
+                title={isDuplicate ? "Already imported" : "Review unavailable"}
+              >
+                <p role="alert" className="mb-4 text-sm">
+                  {isDuplicate ? duplicateImportMessage : workflow.previewError}
+                </p>
+                <Button variant="outline" onClick={chooseAnotherFile}>
+                  Choose another file
+                </Button>
+              </Panel>
+            ) : workflow.review && !workflow.review.duplicate ? (
+              <ReviewImport
+                key={preview.importBatchId}
+                review={workflow.review}
+                preview={preview}
+                onChooseAnother={chooseAnotherFile}
+                onApply={() =>
+                  handleApply(preview.importBatchId, preview.publicationAttempt)
+                }
+              />
+            ) : (
+              <Panel>
+                <p role="status">Checking portfolio changes…</p>
+              </Panel>
+            )
           ) : null}
 
           {hasUploadPermission &&
@@ -473,17 +520,17 @@ export function UploadsClient() {
                 <div className="space-y-3">
                   <ErrorState
                     title="This import could not be applied"
-                    description={workflow.error}
-                    onRetry={
-                      workflow.error === duplicateImportMessage
-                        ? undefined
-                        : () =>
-                            handleApply(
-                              preview.importBatchId,
-                              preview.publicationAttempt,
-                            )
+                    description={
+                      isDuplicate ? duplicateImportMessage : workflow.error
                     }
                   />
+                  {!isDuplicate ? (
+                    <Button
+                      onClick={() => reviewHistoryBatch(preview.importBatchId)}
+                    >
+                      Review again
+                    </Button>
+                  ) : null}
                   <div className="flex justify-end">
                     <Button variant="outline" onClick={chooseAnotherFile}>
                       Choose another file
@@ -504,8 +551,8 @@ export function UploadsClient() {
                       Applying {formatCount(preview.rowCount, "row")}
                     </p>
                     <p className="mt-1 text-sm text-muted-foreground">
-                      You can leave this page. The import will finish on its own
-                      and show as applied under Recent imports.
+                      You can leave this page. Check Recent imports for the
+                      result.
                     </p>
                   </div>
                 </div>
@@ -736,16 +783,106 @@ function ImportProgress({ currentStep }: { currentStep: FlowStep }) {
   );
 }
 
+function HoldingChanges({ changes }: { changes: ImportReview["changes"] }) {
+  const { isHidden } = useAmountsVisibility();
+  const exits = changes.filter((change) => change.status === "exited").length;
+  const counts = (["new", "updated", "unchanged"] as const).map(
+    (status) =>
+      `${changes.filter((change) => change.status === status).length} ${status}`,
+  );
+
+  if (!changes.length)
+    return (
+      <p className="text-sm">
+        No change to current holdings. This file can still update your history.
+      </p>
+    );
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <h3 className="text-sm font-medium">Current holdings</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {counts.join(" · ")}
+        </p>
+      </div>
+      {exits > 0 && (
+        <Alert className="border-warning/50">
+          <AlertTitle>
+            {formatCount(exits, "holding")} will be marked exited
+          </AlertTitle>
+          <AlertDescription>
+            These positions are missing from the complete report. Their history
+            stays available.
+          </AlertDescription>
+        </Alert>
+      )}
+      {changes.some((change) => change.archived) && (
+        <p className="text-sm">Archived accounts will stay hidden.</p>
+      )}
+      <details className="mono-disclosure">
+        <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium">
+          View all changes ({changes.length}){" "}
+          <ChevronDown className="size-4" aria-hidden="true" />
+        </summary>
+        <ul className="divide-y border-y">
+          {changes.map((change, index) => (
+            <li
+              key={index}
+              className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
+            >
+              <div className="min-w-0 wrap-break-word">
+                <p>{change.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  {change.account}
+                  {change.archived ? " (archived)" : ""} ·{" "}
+                  {labelize(change.status)}
+                </p>
+              </div>
+              <span className="number text-right">
+                {isHidden ? (
+                  "••••••"
+                ) : (
+                  <>
+                    {change.previousValue && change.status !== "unchanged" && (
+                      <span className="text-muted-foreground">
+                        {formatPreviewCurrency(
+                          change.previousValue,
+                          change.currency,
+                        )}{" "}
+                        →{" "}
+                      </span>
+                    )}
+                    {change.value === null
+                      ? "Exited"
+                      : formatPreviewCurrency(change.value, change.currency)}
+                  </>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
 function ReviewImport({
+  review,
   preview,
   onChooseAnother,
   onApply,
 }: {
+  review: ImportReview;
   preview: ImportPreview;
   onChooseAnother: () => void;
   onApply: () => void;
 }) {
   const { isHidden } = useAmountsVisibility();
+  const [reviewedSequence, setReviewedSequence] = useState(review.sequence);
+  const hasChanged = reviewedSequence !== review.sequence;
+  const [showAllRows, setShowAllRows] = useState(false);
+  const rows = showAllRows ? preview.rows : preview.rows.slice(0, 3);
 
   return (
     <Panel title="Review import" bodyClassName="space-y-5">
@@ -770,6 +907,15 @@ function ReviewImport({
         </div>
       </dl>
 
+      {hasChanged && (
+        <Alert className="border-warning/50">
+          <AlertTitle>The portfolio changed during review</AlertTitle>
+          <AlertDescription>
+            Check the updated changes below before applying this file.
+          </AlertDescription>
+        </Alert>
+      )}
+      <HoldingChanges changes={review.changes} />
       {preview.warnings.length > 0 ? (
         <Alert className="border-foreground/30">
           <AlertTitle>
@@ -783,36 +929,33 @@ function ReviewImport({
             </ul>
           </AlertDescription>
         </Alert>
-      ) : (
-        <p className="text-sm text-muted-foreground">No warnings.</p>
-      )}
+      ) : null}
 
       <div>
         <div className="flex items-baseline justify-between gap-3">
-          <h3 className="text-sm font-medium">Sample rows</h3>
+          <h3 className="text-sm font-medium">File rows</h3>
           <p className="number text-xs text-muted-foreground">
-            {Math.min(preview.rows.length, preview.rowCount)} of{" "}
-            {preview.rowCount.toLocaleString("en-IN")}
+            {rows.length} of {preview.rowCount.toLocaleString("en-IN")}
           </p>
         </div>
         {preview.rows.length > 0 ? (
           <ul className="mt-2 divide-y divide-border/70 border-y border-border/70">
-            {preview.rows.map((row, index) => {
+            {rows.map((row, index) => {
               const summary = summarizePreviewRow(row);
               return (
                 <li
                   key={index}
-                  className="grid grid-cols-[6rem_minmax(0,1fr)_auto] items-baseline gap-3 py-3"
+                  className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1 py-3 sm:grid-cols-[6rem_minmax(0,1fr)_auto]"
                 >
-                  <span className="text-xs text-muted-foreground">
+                  <span className="col-span-2 text-xs text-muted-foreground sm:col-span-1">
                     {summary.kind}
                   </span>
                   <span className="min-w-0">
-                    <span className="block truncate text-sm">
+                    <span className="block wrap-break-word text-sm">
                       {summary.title}
                     </span>
                     {summary.detail ? (
-                      <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      <span className="mt-0.5 block wrap-break-word text-xs text-muted-foreground">
                         {summary.detail}
                       </span>
                     ) : null}
@@ -828,8 +971,19 @@ function ReviewImport({
           </ul>
         ) : (
           <p className="mt-2 text-sm text-muted-foreground">
-            No sample rows available.
+            No rows available.
           </p>
+        )}
+        {preview.rows.length > 3 && (
+          <Button
+            className="mt-2"
+            variant="ghost"
+            size="sm"
+            aria-expanded={showAllRows}
+            onClick={() => setShowAllRows(!showAllRows)}
+          >
+            {showAllRows ? "Show fewer rows" : "View all file rows"}
+          </Button>
         )}
       </div>
 
@@ -837,9 +991,15 @@ function ReviewImport({
         <Button variant="outline" onClick={onChooseAnother}>
           Choose another file
         </Button>
-        <Button disabled={preview.rowCount === 0} onClick={onApply}>
-          Apply import
-        </Button>
+        {hasChanged ? (
+          <Button onClick={() => setReviewedSequence(review.sequence)}>
+            Confirm updated review
+          </Button>
+        ) : (
+          <Button disabled={preview.rowCount === 0} onClick={onApply}>
+            Apply import
+          </Button>
+        )}
       </div>
     </Panel>
   );
@@ -1031,5 +1191,12 @@ function safeFormatDate(value: unknown) {
 
 function formatPreviewCurrency(value: unknown, currency?: string) {
   const amount = readNumber(value);
-  return amount === undefined ? undefined : formatCurrency(amount, currency);
+
+  if (amount === undefined) return undefined;
+  if (currency && currency !== "USD" && currency !== "INR")
+    return `${formatQuantity(amount)} ${currency}`;
+
+  return Number.isInteger(amount)
+    ? formatCurrency(amount, currency)
+    : formatUnitPrice(amount, currency);
 }

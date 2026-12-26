@@ -1,6 +1,7 @@
 import { formatDate } from "@/lib/format";
 
-interface DatedHolding {
+export interface DatedHolding {
+  accountId: string;
   snapshotDate: string;
   accountName: string;
 }
@@ -15,12 +16,12 @@ export function describeSnapshotDates(holdings: readonly DatedHolding[]) {
 
   if (oldest === latest) return `as of ${formatDate(latest)}`;
 
-  const oldestAccounts = new Set(
+  const oldestAccounts = new Map(
     holdings
       .filter((holding) => holding.snapshotDate === oldest)
-      .map((holding) => holding.accountName),
+      .map((holding) => [holding.accountId, holding.accountName]),
   );
-  const [firstAccount] = oldestAccounts;
+  const [firstAccount] = oldestAccounts.values();
   const source =
     oldestAccounts.size === 1
       ? firstAccount

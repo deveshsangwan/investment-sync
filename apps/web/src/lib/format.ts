@@ -75,11 +75,27 @@ export function labelize(value: string) {
 }
 
 export function formatDate(value: string | number | Date) {
+  // A statement date has no timezone. Real events, such as uploads, use local time.
+  const isCalendarDate =
+    typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
   return new Intl.DateTimeFormat("en-IN", {
+    timeZone: isCalendarDate ? "UTC" : undefined,
     day: "2-digit",
     month: "short",
     year: "numeric",
   }).format(new Date(value));
+}
+
+export function formatExpiry(timestamp: number) {
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(timestamp);
 }
 
 export function formatAsOfDate(value: string | number | Date) {

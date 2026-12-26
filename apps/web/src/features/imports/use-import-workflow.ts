@@ -25,10 +25,12 @@ export function useImportWorkflow(isOwner: boolean) {
   const operationInProgress = useRef(false);
   const operationGeneration = useRef(0);
   const batch = useQuery(api.imports.get, batchId ? { batchId } : "skip");
-  const preview = useMemo(
-    () => parsePreview(batch?.previewRowsJson),
-    [batch?.previewRowsJson],
+  const review = useQuery(
+    api.imports.review,
+    isOwner && batch?.status === "parsed" ? { batchId: batch.id } : "skip",
   );
+  const rowsJson = review && !review.duplicate ? review.rowsJson : undefined;
+  const preview = useMemo(() => parsePreview(rowsJson), [rowsJson]);
 
   useEffect(() => {
     if (isOwner) return;
@@ -154,7 +156,11 @@ export function useImportWorkflow(isOwner: boolean) {
     }
   }
 
-  async function apply(id: Id<"importBatches">, previousAttempt: number) {
+  async function apply(
+    id: Id<"importBatches">,
+    previousAttempt: number,
+    reviewedSequence: number,
+  ) {
     if (operationInProgress.current || !isOwner) return null;
 
     operationInProgress.current = true;
@@ -165,7 +171,7 @@ export function useImportWorkflow(isOwner: boolean) {
     setError(null);
 
     try {
-      const result = await commitImport({ batchId: id });
+      const result = await commitImport({ batchId: id, reviewedSequence });
       if (operation !== operationGeneration.current) return null;
 
       if (result.status === "publishing") {
@@ -211,12 +217,14 @@ export function useImportWorkflow(isOwner: boolean) {
   return {
     batch,
     batchId,
+    review,
     previewRows: preview.rows,
+    previewError: preview.error,
     isUploading,
     isRetrying,
     isApplying,
     error:
-      (error && importFailureMessage(error)) ??
+      error ??
       (publicationOutcome === "failed" && batch?.errorMessage
         ? importFailureMessage(batch.errorMessage)
         : null) ??
@@ -310,14 +318,17 @@ export const duplicateImportMessage =
 
 /** The backend describes a repeated file in terms of its parser version. */
 export function importFailureMessage(message: string) {
-  return message === "This file and parser version have already been committed"
+  return message === "Duplicate Import" ||
+    message === "This file and parser version have already been committed"
     ? duplicateImportMessage
     : message;
 }
 
 export function errorMessage(cause: unknown) {
-  return clientErrorMessage(
-    cause,
-    "The import could not be completed. Please try again.",
+  return importFailureMessage(
+    clientErrorMessage(
+      cause,
+      "The import could not be completed. Please try again.",
+    ),
   );
 }

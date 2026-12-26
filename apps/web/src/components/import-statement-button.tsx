@@ -10,14 +10,23 @@ import { Button } from "@/components/ui/button";
 const noArgs = {};
 
 /** Hidden from viewers, who cannot import into a shared household. */
-export function ImportStatementButton() {
+export function ImportStatementButton({
+  inHeader = false,
+}: {
+  inHeader?: boolean;
+}) {
   const { status } = useConvexSession();
   const current = useCachedQuery(
     api.users.current,
     status === "ready" ? noArgs : "skip",
   );
 
-  if (current?.role === "viewer") return null;
+  const accounts = useCachedQuery(
+    api.accounts.listAll,
+    inHeader && current?.role === "owner" ? noArgs : "skip",
+  );
+
+  if (current?.role !== "owner" || (inHeader && !accounts?.length)) return null;
 
   return (
     <Button asChild>

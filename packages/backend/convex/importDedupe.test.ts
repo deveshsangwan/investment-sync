@@ -83,6 +83,15 @@ describe("duplicate source content", () => {
     ]);
     expect(new Set(batches).size).toBe(2);
 
+    const initial = await owner.query(api.imports.review, {
+      batchId: batches[0],
+    });
+    expect(initial).toMatchObject({
+      duplicate: false,
+      sequence: 0,
+      changes: [{ status: "new", value: "250.1234", previousValue: null }],
+    });
+
     const results = await Promise.allSettled(
       batches.map((batchId) => owner.mutation(api.imports.commit, { batchId })),
     );
@@ -113,13 +122,16 @@ describe("duplicate source content", () => {
     await expect(
       owner.mutation(api.imports.commit, { batchId: winner }),
     ).resolves.toEqual(committed);
+    expect(await owner.query(api.imports.review, { batchId: loser })).toEqual({
+      duplicate: true,
+    });
     for (let attempt = 0; attempt < 2; attempt++) {
       await expect(
         owner.mutation(api.imports.commit, { batchId: loser }),
       ).rejects.toMatchObject({
         data: {
-          code: "CONFLICT",
-          message: "The data has changed. Reload and try again.",
+          code: "DUPLICATE_IMPORT",
+          message: "Duplicate Import",
         },
       });
     }
@@ -180,8 +192,8 @@ describe("duplicate source content", () => {
       owner.mutation(api.imports.commit, { batchId: earlierId }),
     ).rejects.toMatchObject({
       data: {
-        code: "CONFLICT",
-        message: "The data has changed. Reload and try again.",
+        code: "DUPLICATE_IMPORT",
+        message: "Duplicate Import",
       },
     });
     await t.run(async (ctx) => {
@@ -275,8 +287,8 @@ describe("duplicate source content", () => {
         owner.mutation(api.imports.commit, { batchId: duplicateId }),
       ).rejects.toMatchObject({
         data: {
-          code: "CONFLICT",
-          message: "The data has changed. Reload and try again.",
+          code: "DUPLICATE_IMPORT",
+          message: "Duplicate Import",
         },
       });
       await t.run(async (ctx) => {

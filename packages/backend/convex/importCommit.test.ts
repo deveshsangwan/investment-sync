@@ -66,6 +66,28 @@ async function storedState(t: ReturnType<typeof convexTest>) {
 }
 
 describe("import commit lifecycle", () => {
+  it("requires a fresh review if the portfolio changed before applying", async () => {
+    const { t, owner, batchId } = await parsedImport();
+    const review = await owner.query(api.imports.review, { batchId });
+
+    if (!review || review.duplicate)
+      throw new Error("Expected a staged review");
+
+    const { householdId } = await owner.query(api.users.current);
+    await t.run((ctx) =>
+      ctx.db.patch("households", householdId, {
+        publicationSequence: review.sequence + 1,
+      }),
+    );
+    await expect(
+      owner.mutation(api.imports.commit, {
+        batchId,
+        reviewedSequence: review.sequence,
+      }),
+    ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
+    expect((await storedState(t)).versions).toEqual([]);
+  });
+
   it.each([
     "awaiting_upload",
     "uploaded",

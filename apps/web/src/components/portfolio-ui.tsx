@@ -1,13 +1,6 @@
-import { formatSignedPercent } from "@/lib/format";
+import { formatPercent, formatSignedPercent } from "@/lib/format";
 import { HideAmountsButton, Money } from "@/components/amounts";
-import {
-  AlertTriangle,
-  RefreshCw,
-  ArrowDownRight,
-  ArrowUpRight,
-  Minus,
-  type LucideIcon,
-} from "lucide-react";
+import { AlertTriangle, RefreshCw, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -380,10 +373,6 @@ export function toneClass(tone: Tone) {
   return undefined;
 }
 
-/**
- * Signed money with a direction glyph. The glyph repeats what the sign says so
- * the outcome survives without colour.
- */
 export function Outcome({
   amount,
   currency,
@@ -403,19 +392,12 @@ export function Outcome({
           className,
         )}
       >
-        <Minus className="size-3.5" aria-hidden="true" />
         N/A
       </span>
     );
   }
 
   const tone = toneOf(amount);
-  const Icon =
-    tone === "positive"
-      ? ArrowUpRight
-      : tone === "negative"
-        ? ArrowDownRight
-        : Minus;
   const spoken =
     tone === "positive" ? "Gain" : tone === "negative" ? "Loss" : "No change";
 
@@ -427,12 +409,11 @@ export function Outcome({
         className,
       )}
     >
-      <Icon className="size-3.5 shrink-0" aria-hidden="true" />
       <span className="sr-only">{spoken} </span>
       <Money value={amount} currency={currency} signed />
       {percent === undefined ? null : (
         <span className="number text-muted-foreground">
-          {formatSignedPercent(percent)}
+          ({formatPercent(percent)})
         </span>
       )}
     </span>
