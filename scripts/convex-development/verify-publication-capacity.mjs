@@ -1,36 +1,14 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { readFile, writeFile } from "node:fs/promises";
+import { writeFile } from "node:fs/promises";
+import { createDevelopmentRunner } from "./development-cli.mjs";
 
-const exec = promisify(execFile);
-const selection = await readFile("packages/backend/.env.local", "utf8");
-const deployment = selection.match(/^CONVEX_DEPLOYMENT=dev:([a-z0-9-]+)/m)?.[1];
-if (!deployment)
-  throw new Error("Explicit personal development deployment required");
+const { deployment, run } = await createDevelopmentRunner({
+  maxBuffer: 8 * 1024 * 1024,
+  forwardStderr: true,
+});
 console.log(`target: dev (${deployment}); generated publication fixtures only`);
 const runId = `fake-capacity-${Date.now()}`;
 const receipts = [];
-
-async function run(name, args) {
-  const { stdout, stderr } = await exec(
-    "pnpm",
-    [
-      "--filter",
-      "@investment-sync/backend",
-      "exec",
-      "convex",
-      "run",
-      name,
-      JSON.stringify(args),
-      "--deployment",
-      deployment,
-    ],
-    { maxBuffer: 8 * 1024 * 1024 },
-  );
-  if (stderr) process.stderr.write(stderr);
-  return JSON.parse(stdout);
-}
 
 for (let index = 0; index <= 4; index++) {
   const prepared = await run("testing/publicationCapacity:prepare", {
@@ -51,7 +29,7 @@ for (let index = 0; index <= 4; index++) {
   assert.equal(pending.status, "publishing");
   const deadline = Date.now() + 15 * 60 * 1000;
   let inspection;
-  do {
+  for (;;) {
     inspection = await run("testing/publicationCapacity:inspect", {
       batchId: prepared.batchId,
     });
@@ -66,7 +44,7 @@ for (let index = 0; index <= 4; index++) {
       "Publication did not finish before its lease expired",
     );
     await new Promise((resolve) => setTimeout(resolve, 1000));
-  } while (true);
+  }
   const result = await run("testing/publicationCapacity:execute", {
     batchId: prepared.batchId,
   });
