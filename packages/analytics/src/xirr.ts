@@ -4,10 +4,20 @@ export interface CashFlow {
 }
 
 export function xirr(cashFlows: CashFlow[], guess = 0.1): number | undefined {
-  if (cashFlows.length < 2) return undefined;
-  const hasPositive = cashFlows.some((flow) => flow.amount > 0);
-  const hasNegative = cashFlows.some((flow) => flow.amount < 0);
-  if (!hasPositive || !hasNegative) return undefined;
+  // Flows at the same instant share a discount factor. If they cancel at
+  // every date, every trial rate has zero NPV and none is meaningful.
+  const byTime = new Map<number, number>();
+  for (const { date, amount } of cashFlows) {
+    const time = date.getTime();
+    byTime.set(time, (byTime.get(time) ?? 0) + amount);
+  }
+
+  const amounts = [...byTime.values()];
+  if (
+    !amounts.some((value) => value > 0) ||
+    !amounts.some((value) => value < 0)
+  )
+    return undefined;
 
   const guesses = uniqueNumbers([guess, 0.1, 0, 0.25, 0.5, 1, -0.25, -0.5]);
   for (const initialGuess of guesses) {
