@@ -15,6 +15,11 @@ const mocks = vi.hoisted(() => ({
     }),
   ),
 }));
+vi.mock("@/components/holdings-navigation", () => ({
+  useHoldingsNavigation: () => ({
+    pageOrigin: { href: "/holdings", label: "Holdings" },
+  }),
+}));
 vi.mock("convex/react", () => ({
   useQuery: (query: Parameters<typeof getFunctionName>[0]) =>
     mocks.query(getFunctionName(query)),
@@ -34,7 +39,9 @@ vi.mock("@/components/portfolio-ui", () => ({
 }));
 vi.mock("@/components/amounts", () => ({
   Money: () => null,
-  useAmountFormatters: () => ({ formatInr: (value: number) => String(value) }),
+  useAmountFormatters: () => ({
+    formatSignedCurrency: (value: number) => String(value),
+  }),
 }));
 
 afterEach(() => {

@@ -127,9 +127,13 @@
   --ts-chart-tooltip-padding: 0.75rem;
 }
 
-* {
-  border-color: hsl(var(--border));
-  box-sizing: border-box;
+/* Keep element defaults layered so utilities such as `border-input` can win. */
+@layer base {
+  *,
+  *::before,
+  *::after {
+    border-color: hsl(var(--border));
+  }
 }
 
 html {
@@ -154,13 +158,6 @@ body {
     color: inherit;
     text-decoration: none;
   }
-}
-
-button,
-input,
-select,
-textarea {
-  font: inherit;
 }
 
 button,
@@ -473,15 +470,14 @@ select {
 }
 @keyframes portfolio-line-reveal {
   from {
-    stroke-dashoffset: 1;
+    clip-path: inset(-10% 100% -10% -2%);
   }
   to {
-    stroke-dashoffset: 0;
+    clip-path: inset(-10% -2%);
   }
 }
 @media (prefers-reduced-motion: no-preference) {
   .portfolio-draw {
-    stroke-dasharray: 1;
     animation: portfolio-line-reveal 1.8s ease-out both;
   }
 }
@@ -542,8 +538,7 @@ select {
 @media (prefers-reduced-motion: no-preference) {
   [data-home-motion="pending"] .portfolio-draw {
     animation: none;
-    stroke-dasharray: 1;
-    stroke-dashoffset: 1;
+    clip-path: inset(-10% 100% -10% -2%);
   }
   [data-home-motion="visible"] .portfolio-draw {
     animation: portfolio-line-reveal 1.8s ease-out both;

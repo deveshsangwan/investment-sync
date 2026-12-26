@@ -1,10 +1,18 @@
 "use client";
 
 import { useRef, useState, type DragEvent } from "react";
+import type { FunctionReturnType } from "convex/server";
 import { api, type Id } from "@investment-sync/backend/api";
 import { publicImportLimits } from "@investment-sync/backend/import-limits";
 import { usePaginatedQuery, useQuery } from "convex/react";
-import { Check, FileSpreadsheet, LoaderCircle, Upload, X } from "lucide-react";
+import {
+  Check,
+  ChevronDown,
+  FileSpreadsheet,
+  LoaderCircle,
+  Upload,
+  X,
+} from "lucide-react";
 import Link from "next/link";
 import { useAmountsVisibility } from "@/components/amounts";
 import {
@@ -19,21 +27,30 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Skeleton } from "@/components/ui/skeleton";
 import {
+  formatCount,
   formatCurrency,
   formatDate,
+  formatFileSize,
   formatQuantity,
+  formatUnitPrice,
   labelize,
   sourceLabel,
 } from "@/lib/format";
 import { cn } from "@/lib/utils";
 import {
+  duplicateImportMessage,
   getBrowserImportFileValidationError,
+  importFailureMessage,
   useImportWorkflow,
 } from "@/features/imports/use-import-workflow";
 import { ConvexSessionGate } from "../convex-provider";
 import { ConvexQueryBoundary } from "@/components/convex-query-boundary";
 
 type FlowStep = "select" | "review" | "apply" | "done";
+type ImportReview = Extract<
+  FunctionReturnType<typeof api.imports.review>,
+  { duplicate: false }
+>;
 type PreviewRow = Record<string, unknown>;
 
 interface ImportPreview {
@@ -114,10 +131,10 @@ function UploadsLoading() {
 
 export function UploadsClient() {
   const inputRef = useRef<HTMLInputElement>(null);
+  const flowRef = useRef<HTMLDivElement>(null);
   const [file, setFile] = useState<File | null>(null);
   const [step, setStep] = useState<FlowStep>("select");
   const [fileError, setFileError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [isDragging, setIsDragging] = useState(false);
   const [appliedRowCount, setAppliedRowCount] = useState<number | null>(null);
   const current = useQuery(api.users.current);
@@ -134,24 +151,32 @@ export function UploadsClient() {
   const canUpload = Boolean(
     hasUploadPermission && file && !fileError && !isBusy,
   );
-  const batchPreview = workflow.batch
+  const preview = workflow.batch
     ? importPreview(workflow.batch, workflow.previewRows)
     : null;
-  const displayedPreview = batchPreview ?? preview;
   const visibleStep =
-    step === "apply" && workflow.batch?.status === "committed" ? "done" : step;
+    workflow.batch?.status === "committed"
+      ? "done"
+      : isPublishing
+        ? "apply"
+        : step;
+  const isDuplicate =
+    workflow.review?.duplicate || workflow.error === duplicateImportMessage;
   const failedBatch =
     workflow.batch?.status === "failed" ? workflow.batch : null;
+  const parseError =
+    workflow.error ??
+    importFailureMessage(
+      failedBatch?.errorMessage ?? "The parser could not read this file.",
+    );
 
   const resetFlow = () => {
     setFile(null);
     setStep("select");
     setFileError(null);
-    setPreview(null);
     setAppliedRowCount(null);
     setIsDragging(false);
     workflow.reset();
-    if (inputRef.current) inputRef.current.value = "";
   };
 
   const chooseAnotherFile = () => {
@@ -162,7 +187,6 @@ export function UploadsClient() {
   const handleFileChange = (selectedFile: File | null) => {
     setFile(selectedFile);
     workflow.reset();
-    setPreview(null);
     setAppliedRowCount(null);
 
     if (!selectedFile) {
@@ -178,7 +202,9 @@ export function UploadsClient() {
     event.preventDefault();
     setIsDragging(false);
     if (isBusy || !hasUploadPermission) return;
-    handleFileChange(event.dataTransfer.files[0] ?? null);
+
+    const droppedFile = event.dataTransfer.files[0];
+    if (droppedFile) handleFileChange(droppedFile);
   };
 
   const handleUpload = async () => {
@@ -194,27 +220,51 @@ export function UploadsClient() {
     if (batchId) {
       setFile(null);
       setStep("review");
-      if (inputRef.current) inputRef.current.value = "";
     }
   };
 
   const handleApply = (
     importBatchId: Id<"importBatches">,
     publicationAttempt: number,
-    nextPreview?: ImportPreview,
   ) => {
-    if (!hasUploadPermission || isBusy) return;
+    if (
+      !hasUploadPermission ||
+      isBusy ||
+      !workflow.review ||
+      workflow.review.duplicate ||
+      workflow.previewError
+    )
+      return;
 
-    if (nextPreview) setPreview(nextPreview);
     workflow.selectBatch(importBatchId);
     setAppliedRowCount(null);
     setStep("apply");
-    void workflow.apply(importBatchId, publicationAttempt).then((result) => {
-      if (result?.status === "committed")
-        setAppliedRowCount(
-          nextPreview?.rowCount ?? displayedPreview?.rowCount ?? null,
-        );
-    });
+    void workflow
+      .apply(importBatchId, publicationAttempt, workflow.review.sequence)
+      .then((result) => {
+        if (result?.status === "committed")
+          setAppliedRowCount(preview?.rowCount ?? null);
+      });
+  };
+
+  // The history sits well below the flow, so bring the flow back into view.
+  const openHistoryBatch = () => {
+    setFile(null);
+    setFileError(null);
+    setAppliedRowCount(null);
+    setStep("review");
+    flowRef.current?.scrollIntoView();
+    flowRef.current?.focus({ preventScroll: true });
+  };
+
+  const reviewHistoryBatch = (importBatchId: Id<"importBatches">) => {
+    workflow.selectBatch(importBatchId);
+    openHistoryBatch();
+  };
+
+  const retryHistoryBatch = (importBatchId: Id<"importBatches">) => {
+    openHistoryBatch();
+    void workflow.retry(importBatchId);
   };
 
   return (
@@ -234,14 +284,15 @@ export function UploadsClient() {
       <>
         <input
           ref={inputRef}
-          id="portfolio-file"
           type="file"
           accept=".csv,.xlsx"
-          className="sr-only"
+          hidden
           disabled={isBusy || !hasUploadPermission}
-          onChange={(event) =>
-            handleFileChange(event.target.files?.[0] ?? null)
-          }
+          onChange={(event) => {
+            handleFileChange(event.target.files?.[0] ?? null);
+            // Browsers skip the change event when the same file is chosen again.
+            event.target.value = "";
+          }}
         />
 
         {!current ? (
@@ -260,244 +311,285 @@ export function UploadsClient() {
           </Alert>
         ) : null}
 
-        {hasUploadPermission ? (
-          <ImportProgress currentStep={visibleStep} />
-        ) : null}
+        <div
+          ref={flowRef}
+          tabIndex={-1}
+          role="group"
+          aria-label="Import a file"
+          className="scroll-mt-20 outline-hidden"
+        >
+          {hasUploadPermission ? (
+            <ImportProgress currentStep={visibleStep} />
+          ) : null}
 
-        {hasUploadPermission && visibleStep === "select" ? (
-          <Panel bodyClassName="space-y-4">
-            <div
-              className={cn(
-                "rounded-2xl border border-dashed border-border/80 px-5 py-10 text-center transition-colors duration-150 motion-reduce:transition-none",
-                isDragging && "border-foreground/50 bg-secondary/60",
-                fileError && "border-negative/50",
-              )}
-              onDragEnter={(event) => {
-                event.preventDefault();
-                if (!isBusy && hasUploadPermission) setIsDragging(true);
-              }}
-              onDragOver={(event) => event.preventDefault()}
-              onDragLeave={() => setIsDragging(false)}
-              onDrop={handleDrop}
-            >
-              <Upload
-                className="mx-auto size-5 text-muted-foreground"
-                aria-hidden="true"
-              />
-              <p className="mt-3 text-sm font-medium">
-                Drop a CSV or XLSX file here
-              </p>
-              <p className="mx-auto mt-1 max-w-md text-sm leading-6 text-muted-foreground">
-                Up to {publicImportLimits.fileBytes / 1024} KiB per file,{" "}
-                {publicImportLimits.rows.toLocaleString("en-IN")} rows, and{" "}
-                {publicImportLimits.normalizedBytes / 1024} KiB after parsing.
-              </p>
-              <p className="mx-auto mt-1 max-w-md text-sm leading-6 text-muted-foreground">
-                Files uploaded for review are kept for 30 days, even if you do
-                not apply the import. Import history stays after file expiry.
-              </p>
-              <Button
-                type="button"
-                variant="outline"
-                className="mt-4"
-                disabled={isBusy}
-                onClick={() => inputRef.current?.click()}
+          {hasUploadPermission && visibleStep === "select" ? (
+            <Panel bodyClassName="space-y-4">
+              <div
+                className={cn(
+                  "rounded-2xl border border-dashed border-border/80 px-5 py-10 text-center transition-colors duration-150 motion-reduce:transition-none",
+                  isDragging && "border-foreground/50 bg-secondary/60",
+                  fileError && "border-negative/50",
+                )}
+                onDragEnter={(event) => {
+                  event.preventDefault();
+                  if (!isBusy && hasUploadPermission) setIsDragging(true);
+                }}
+                onDragOver={(event) => event.preventDefault()}
+                onDragLeave={(event) => {
+                  const isMovingWithin =
+                    event.relatedTarget instanceof Node &&
+                    event.currentTarget.contains(event.relatedTarget);
+                  if (!isMovingWithin) setIsDragging(false);
+                }}
+                onDrop={handleDrop}
               >
-                Browse files
-              </Button>
-            </div>
-
-            {file ? (
-              <div className="flex flex-col gap-3 rounded-2xl border border-border/70 p-3.5 sm:flex-row sm:items-center sm:justify-between">
-                <div className="flex min-w-0 items-center gap-3">
-                  <FileSpreadsheet
-                    className="size-5 shrink-0 text-muted-foreground"
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0">
-                    <p className="truncate text-sm font-medium">{file.name}</p>
-                    <p className="number mt-0.5 text-xs text-muted-foreground">
-                      {formatFileSize(file.size)}
-                    </p>
-                  </div>
-                </div>
+                <Upload
+                  className="mx-auto size-5 text-muted-foreground"
+                  aria-hidden="true"
+                />
+                <p className="mt-3 text-sm font-medium">
+                  Drop a CSV or XLSX file here
+                </p>
+                <p className="mx-auto mt-1 max-w-md text-sm leading-6 text-muted-foreground">
+                  Up to {publicImportLimits.fileBytes / 1024} KiB per file,{" "}
+                  {publicImportLimits.rows.toLocaleString("en-IN")} rows, and{" "}
+                  {publicImportLimits.normalizedBytes / 1024} KiB after parsing.
+                </p>
+                <p className="mx-auto mt-1 max-w-md text-sm leading-6 text-muted-foreground">
+                  Files uploaded for review are kept for 30 days, even if you do
+                  not apply the import. Import history stays after file expiry.
+                </p>
                 <Button
-                  variant="ghost"
-                  size="sm"
-                  aria-label={`Remove ${file.name}`}
+                  type="button"
+                  variant="outline"
+                  className="mt-4"
                   disabled={isBusy}
-                  onClick={() => handleFileChange(null)}
+                  onClick={() => inputRef.current?.click()}
                 >
-                  <X aria-hidden="true" />
-                  Remove
+                  Browse files
                 </Button>
               </div>
-            ) : null}
 
-            {fileError ? (
-              <p role="alert" className="text-sm font-medium text-negative">
-                {fileError}
-              </p>
-            ) : null}
+              {file ? (
+                <div className="flex flex-col gap-3 rounded-2xl border border-border/70 p-3.5 sm:flex-row sm:items-center sm:justify-between">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <FileSpreadsheet
+                      className="size-5 shrink-0 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-sm font-medium">
+                        {file.name}
+                      </p>
+                      <p className="number mt-0.5 text-xs text-muted-foreground">
+                        {formatFileSize(file.size)}
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    aria-label={`Remove ${file.name}`}
+                    disabled={isBusy}
+                    onClick={() => handleFileChange(null)}
+                  >
+                    <X aria-hidden="true" />
+                    Remove
+                  </Button>
+                </div>
+              ) : null}
 
-            {workflow.error ? (
-              <Alert className="border-negative/40">
-                <AlertTitle>This file could not be prepared</AlertTitle>
-                <AlertDescription>{workflow.error}</AlertDescription>
-              </Alert>
-            ) : null}
+              {fileError ? (
+                <p role="alert" className="text-sm font-medium text-negative">
+                  {fileError}
+                </p>
+              ) : null}
 
-            <div className="flex justify-end">
-              <Button disabled={!canUpload} onClick={() => void handleUpload()}>
-                {workflow.isUploading ? (
-                  <LoaderCircle
-                    className="animate-spin motion-reduce:animate-none"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <Upload aria-hidden="true" />
-                )}
-                {workflow.isUploading ? "Preparing review" : "Review file"}
-              </Button>
-            </div>
-          </Panel>
-        ) : null}
+              {workflow.error ? (
+                <Alert className="border-negative/40">
+                  <AlertTitle>This file could not be prepared</AlertTitle>
+                  <AlertDescription>{workflow.error}</AlertDescription>
+                </Alert>
+              ) : null}
 
-        {hasUploadPermission &&
-        visibleStep === "review" &&
-        displayedPreview &&
-        workflow.batch?.status === "parsed" ? (
-          <ReviewImport
-            preview={displayedPreview}
-            onChooseAnother={chooseAnotherFile}
-            onApply={() =>
-              handleApply(
-                displayedPreview.importBatchId,
-                displayedPreview.publicationAttempt,
-              )
-            }
-          />
-        ) : null}
+              <div className="flex justify-end">
+                <Button
+                  disabled={!canUpload}
+                  onClick={() => void handleUpload()}
+                >
+                  {workflow.isUploading ? (
+                    <LoaderCircle
+                      className="animate-spin motion-reduce:animate-none"
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Upload aria-hidden="true" />
+                  )}
+                  {workflow.isUploading ? "Preparing review" : "Review file"}
+                </Button>
+              </div>
+            </Panel>
+          ) : null}
 
-        {hasUploadPermission &&
-        visibleStep === "review" &&
-        (isPreparing ||
-          !workflow.batch ||
-          ["awaiting_upload", "uploaded", "parsing"].includes(
-            workflow.batch.status,
-          )) ? (
-          <Panel title="Preparing review">
-            <div role="status" className="flex items-center gap-3">
-              <LoaderCircle
-                className="size-5 animate-spin text-muted-foreground motion-reduce:animate-none"
-                aria-hidden="true"
-              />
-              <p className="text-sm text-muted-foreground">
-                Keep this page open while the preview is prepared.
-              </p>
-            </div>
-          </Panel>
-        ) : null}
-
-        {hasUploadPermission &&
-        visibleStep === "review" &&
-        !workflow.isRetrying &&
-        failedBatch ? (
-          <div className="space-y-3">
-            <ErrorState
-              title="This file could not be prepared"
-              description={
-                failedBatch.errorMessage ??
-                "The parser could not read this file."
-              }
-              onRetry={
-                failedBatch.fileAvailable
-                  ? () => void workflow.retry(failedBatch.id)
-                  : undefined
-              }
-            />
-            <div className="flex justify-end">
-              <Button variant="outline" onClick={chooseAnotherFile}>
-                Choose another file
-              </Button>
-            </div>
-          </div>
-        ) : null}
-
-        {hasUploadPermission && visibleStep === "apply" && displayedPreview ? (
-          <Panel
-            title={workflow.error ? "Import not applied" : "Applying import"}
-            description={
-              workflow.error
-                ? "Your existing portfolio data has not changed."
-                : undefined
-            }
-          >
-            {workflow.error ? (
-              <ErrorState
-                title="This import could not be applied"
-                description={workflow.error}
-                onRetry={() =>
-                  handleApply(
-                    displayedPreview.importBatchId,
-                    displayedPreview.publicationAttempt,
-                  )
+          {hasUploadPermission &&
+          visibleStep === "review" &&
+          preview &&
+          workflow.batch?.status === "parsed" ? (
+            isDuplicate || workflow.previewError ? (
+              <Panel
+                title={isDuplicate ? "Already imported" : "Review unavailable"}
+              >
+                <p role="alert" className="mb-4 text-sm">
+                  {isDuplicate ? duplicateImportMessage : workflow.previewError}
+                </p>
+                <Button variant="outline" onClick={chooseAnotherFile}>
+                  Choose another file
+                </Button>
+              </Panel>
+            ) : workflow.review && !workflow.review.duplicate ? (
+              <ReviewImport
+                key={preview.importBatchId}
+                review={workflow.review}
+                preview={preview}
+                onChooseAnother={chooseAnotherFile}
+                onApply={() =>
+                  handleApply(preview.importBatchId, preview.publicationAttempt)
                 }
               />
             ) : (
-              <div
-                role="status"
-                className="flex items-center gap-3 rounded-2xl border border-border/70 p-5"
-              >
-                <LoaderCircle
-                  className="size-5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
-                  aria-hidden="true"
-                />
-                <div>
-                  <p className="text-sm font-medium">
-                    Applying {displayedPreview.rowCount.toLocaleString("en-IN")}{" "}
-                    rows
-                  </p>
-                  <p className="mt-1 text-sm text-muted-foreground">
-                    Keep this page open until the import finishes.
-                  </p>
-                </div>
-              </div>
-            )}
-          </Panel>
-        ) : null}
+              <Panel>
+                <p role="status">Checking portfolio changes…</p>
+              </Panel>
+            )
+          ) : null}
 
-        {hasUploadPermission && visibleStep === "done" && displayedPreview ? (
-          <Panel>
-            <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
-              <div className="flex items-start gap-3">
-                <Check
-                  className="mt-0.5 size-5 shrink-0 text-positive"
+          {hasUploadPermission &&
+          visibleStep === "review" &&
+          (isPreparing ||
+            !workflow.batch ||
+            ["awaiting_upload", "uploaded", "parsing"].includes(
+              workflow.batch.status,
+            )) ? (
+            <Panel title="Preparing review">
+              <div role="status" className="flex items-center gap-3">
+                <LoaderCircle
+                  className="size-5 animate-spin text-muted-foreground motion-reduce:animate-none"
                   aria-hidden="true"
                 />
-                <div>
-                  <p className="text-sm font-medium">
-                    {sourceLabel(displayedPreview.sourceType)} import applied
-                  </p>
-                  <p className="mt-1 text-sm leading-6 text-muted-foreground">
-                    {(
-                      appliedRowCount ?? displayedPreview.rowCount
-                    ).toLocaleString("en-IN")}{" "}
-                    rows from {displayedPreview.originalFileName}.
-                  </p>
-                </div>
+                <p className="text-sm text-muted-foreground">
+                  You can leave this page. The file will be under Recent imports
+                  when it is ready to review.
+                </p>
               </div>
-              <div className="flex shrink-0 flex-wrap gap-2">
-                <Button variant="outline" onClick={resetFlow}>
-                  Import another
-                </Button>
-                <Button asChild>
-                  <Link href="/dashboard">View portfolio</Link>
+            </Panel>
+          ) : null}
+
+          {hasUploadPermission &&
+          visibleStep === "review" &&
+          !workflow.isRetrying &&
+          failedBatch ? (
+            <div className="space-y-3">
+              <ErrorState
+                title="This file could not be prepared"
+                description={parseError}
+                onRetry={
+                  failedBatch.fileAvailable &&
+                  parseError !== duplicateImportMessage
+                    ? () => void workflow.retry(failedBatch.id)
+                    : undefined
+                }
+              />
+              <div className="flex justify-end">
+                <Button variant="outline" onClick={chooseAnotherFile}>
+                  Choose another file
                 </Button>
               </div>
             </div>
-          </Panel>
-        ) : null}
+          ) : null}
+
+          {hasUploadPermission && visibleStep === "apply" && preview ? (
+            <Panel
+              title={workflow.error ? "Import not applied" : "Applying import"}
+              description={
+                workflow.error
+                  ? "Your existing portfolio data has not changed."
+                  : undefined
+              }
+            >
+              {workflow.error ? (
+                <div className="space-y-3">
+                  <ErrorState
+                    title="This import could not be applied"
+                    description={
+                      isDuplicate ? duplicateImportMessage : workflow.error
+                    }
+                  />
+                  {!isDuplicate ? (
+                    <Button
+                      onClick={() => reviewHistoryBatch(preview.importBatchId)}
+                    >
+                      Review again
+                    </Button>
+                  ) : null}
+                  <div className="flex justify-end">
+                    <Button variant="outline" onClick={chooseAnotherFile}>
+                      Choose another file
+                    </Button>
+                  </div>
+                </div>
+              ) : (
+                <div
+                  role="status"
+                  className="flex items-center gap-3 rounded-2xl border border-border/70 p-5"
+                >
+                  <LoaderCircle
+                    className="size-5 shrink-0 animate-spin text-muted-foreground motion-reduce:animate-none"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <p className="text-sm font-medium">
+                      Applying {formatCount(preview.rowCount, "row")}
+                    </p>
+                    <p className="mt-1 text-sm text-muted-foreground">
+                      You can leave this page. Check Recent imports for the
+                      result.
+                    </p>
+                  </div>
+                </div>
+              )}
+            </Panel>
+          ) : null}
+
+          {hasUploadPermission && visibleStep === "done" && preview ? (
+            <Panel>
+              <div className="flex flex-col gap-5 sm:flex-row sm:items-center sm:justify-between">
+                <div className="flex items-start gap-3">
+                  <Check
+                    className="mt-0.5 size-5 shrink-0 text-positive"
+                    aria-hidden="true"
+                  />
+                  <div>
+                    <p className="text-sm font-medium">
+                      {sourceLabel(preview.sourceType)} import applied
+                    </p>
+                    <p className="mt-1 text-sm leading-6 text-muted-foreground">
+                      {formatCount(appliedRowCount ?? preview.rowCount, "row")}{" "}
+                      from {preview.originalFileName}.
+                    </p>
+                  </div>
+                </div>
+                <div className="flex shrink-0 flex-wrap gap-2">
+                  <Button variant="outline" onClick={resetFlow}>
+                    Import another
+                  </Button>
+                  <Button asChild>
+                    <Link href="/dashboard">View portfolio</Link>
+                  </Button>
+                </div>
+              </div>
+            </Panel>
+          ) : null}
+        </div>
 
         <section className="mt-8">
           <h2 className="text-[0.82rem] font-semibold">Supported exports</h2>
@@ -533,28 +625,28 @@ export function UploadsClient() {
               <EmptyState
                 icon={FileSpreadsheet}
                 title="No imports yet"
-                description="Select a supported portfolio export to create your first import."
+                description={
+                  hasUploadPermission
+                    ? "Select a supported portfolio export to create your first import."
+                    : "Imports appear here once the household owner adds a file."
+                }
               />
             ) : (
               <ul className="divide-y divide-border/70 border-y border-border/70">
                 {list.results.map((batch) => {
-                  const batchWorkflow = historyWorkflow(batch);
+                  const batchWorkflow = historyWorkflow(
+                    batch,
+                    workflow.isUploading && batch.id === workflow.batchId,
+                  );
                   const retention = historyRetention(batch);
-                  const canApply =
+                  const batchError =
+                    batch.errorMessage &&
+                    importFailureMessage(batch.errorMessage);
+                  const canReview =
                     hasUploadPermission &&
                     !batch.committedAt &&
                     batch.rowCount > 0 &&
                     batch.status === "parsed";
-                  const historyPreview: ImportPreview = {
-                    importBatchId: batch.id,
-                    originalFileName: batch.fileName,
-                    sourceType: batch.sourceType ?? undefined,
-                    rowCount: batch.rowCount,
-                    warnings: batch.warnings,
-                    rows: parsePreviewRows(batch.previewRowsJson),
-                    publicationAttempt: batch.publicationAttempt,
-                  };
-
                   return (
                     <li key={batch.id} className="py-4">
                       <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
@@ -567,15 +659,15 @@ export function UploadsClient() {
                             {batch.sourceType === "manual_snapshot"
                               ? "entered"
                               : "uploaded"}{" "}
-                            {formatDate(batch.createdAt)} ·{" "}
-                            {batch.rowCount.toLocaleString("en-IN")} rows
+                            {formatDate(batch.createdAt)}
+                            {batch.rowCount > 0 || batch.status === "parsed"
+                              ? ` · ${formatCount(batch.rowCount, "row")}`
+                              : ""}
                           </p>
                           <p className="mt-1 text-xs text-muted-foreground">
                             {retention.label}
                             {batch.warnings.length > 0
-                              ? ` · ${batch.warnings.length} warning${
-                                  batch.warnings.length === 1 ? "" : "s"
-                                }`
+                              ? ` · ${formatCount(batch.warnings.length, "warning")}`
                               : ""}
                           </p>
                         </div>
@@ -585,46 +677,36 @@ export function UploadsClient() {
                           </Badge>
                           {hasUploadPermission &&
                           batch.status === "failed" &&
-                          batch.fileAvailable ? (
+                          batch.fileAvailable &&
+                          batchError !== duplicateImportMessage ? (
                             <Button
                               size="sm"
                               variant="outline"
                               disabled={isBusy}
-                              onClick={() => {
-                                setPreview(historyPreview);
-                                setStep("review");
-                                void workflow.retry(batch.id);
-                              }}
+                              onClick={() => retryHistoryBatch(batch.id)}
                             >
                               Retry parsing
                             </Button>
                           ) : null}
-                          {canApply ? (
+                          {canReview ? (
                             <Button
                               size="sm"
                               variant="outline"
+                              aria-label={`Review ${batch.fileName}`}
                               disabled={isBusy}
-                              onClick={() =>
-                                handleApply(
-                                  batch.id,
-                                  batch.publicationAttempt,
-                                  historyPreview,
-                                )
-                              }
+                              onClick={() => reviewHistoryBatch(batch.id)}
                             >
-                              {isBusy && workflow.batchId === batch.id
-                                ? "Applying"
-                                : "Apply import"}
+                              Review
                             </Button>
                           ) : null}
                         </div>
                       </div>
-                      {batch.errorMessage ? (
+                      {batchError ? (
                         <p
                           role="alert"
                           className="mt-2 text-xs leading-5 text-negative"
                         >
-                          {batch.errorMessage}
+                          {batchError}
                         </p>
                       ) : null}
                     </li>
@@ -655,7 +737,7 @@ function ImportProgress({ currentStep }: { currentStep: FlowStep }) {
 
   return (
     <nav aria-label="Import progress" className="mb-5">
-      <ol className="flex flex-wrap items-center gap-x-3 gap-y-2 text-sm">
+      <ol className="grid grid-cols-4 gap-1 text-xs sm:flex sm:items-center sm:gap-x-3 sm:text-sm">
         {flowSteps.map((flowStep, index) => {
           const isComplete = index < currentIndex;
           const isCurrent = index === currentIndex;
@@ -663,11 +745,11 @@ function ImportProgress({ currentStep }: { currentStep: FlowStep }) {
             <li
               key={flowStep.value}
               aria-current={isCurrent ? "step" : undefined}
-              className="flex items-center gap-3"
+              className="sm:flex sm:items-center sm:gap-3"
             >
               <span
                 className={cn(
-                  "flex items-center gap-2 rounded-lg px-2.5 py-1 transition-colors duration-150 motion-reduce:transition-none",
+                  "flex flex-col items-center gap-1.5 rounded-lg px-1 py-2 transition-colors duration-150 motion-reduce:transition-none sm:flex-row sm:gap-2 sm:px-2.5 sm:py-1",
                   isCurrent && "bg-secondary font-medium text-foreground",
                   !isCurrent && "text-muted-foreground",
                 )}
@@ -688,7 +770,10 @@ function ImportProgress({ currentStep }: { currentStep: FlowStep }) {
                 {flowStep.label}
               </span>
               {index < flowSteps.length - 1 ? (
-                <span aria-hidden="true" className="h-px w-4 bg-border" />
+                <span
+                  aria-hidden="true"
+                  className="hidden h-px w-4 bg-border sm:block"
+                />
               ) : null}
             </li>
           );
@@ -698,16 +783,106 @@ function ImportProgress({ currentStep }: { currentStep: FlowStep }) {
   );
 }
 
+function HoldingChanges({ changes }: { changes: ImportReview["changes"] }) {
+  const { isHidden } = useAmountsVisibility();
+  const exits = changes.filter((change) => change.status === "exited").length;
+  const counts = (["new", "updated", "unchanged"] as const).map(
+    (status) =>
+      `${changes.filter((change) => change.status === status).length} ${status}`,
+  );
+
+  if (!changes.length)
+    return (
+      <p className="text-sm">
+        No change to current holdings. This file can still update your history.
+      </p>
+    );
+
+  return (
+    <div className="space-y-3">
+      <div>
+        <h3 className="text-sm font-medium">Current holdings</h3>
+        <p className="mt-1 text-sm text-muted-foreground">
+          {counts.join(" · ")}
+        </p>
+      </div>
+      {exits > 0 && (
+        <Alert className="border-warning/50">
+          <AlertTitle>
+            {formatCount(exits, "holding")} will be marked exited
+          </AlertTitle>
+          <AlertDescription>
+            These positions are missing from the complete report. Their history
+            stays available.
+          </AlertDescription>
+        </Alert>
+      )}
+      {changes.some((change) => change.archived) && (
+        <p className="text-sm">Archived accounts will stay hidden.</p>
+      )}
+      <details className="mono-disclosure">
+        <summary className="flex min-h-11 cursor-pointer items-center gap-2 text-sm font-medium">
+          View all changes ({changes.length}){" "}
+          <ChevronDown className="size-4" aria-hidden="true" />
+        </summary>
+        <ul className="divide-y border-y">
+          {changes.map((change, index) => (
+            <li
+              key={index}
+              className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm"
+            >
+              <div className="min-w-0 wrap-break-word">
+                <p>{change.name}</p>
+                <p className="text-xs text-muted-foreground">
+                  {change.account}
+                  {change.archived ? " (archived)" : ""} ·{" "}
+                  {labelize(change.status)}
+                </p>
+              </div>
+              <span className="number text-right">
+                {isHidden ? (
+                  "••••••"
+                ) : (
+                  <>
+                    {change.previousValue && change.status !== "unchanged" && (
+                      <span className="text-muted-foreground">
+                        {formatPreviewCurrency(
+                          change.previousValue,
+                          change.currency,
+                        )}{" "}
+                        →{" "}
+                      </span>
+                    )}
+                    {change.value === null
+                      ? "Exited"
+                      : formatPreviewCurrency(change.value, change.currency)}
+                  </>
+                )}
+              </span>
+            </li>
+          ))}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
 function ReviewImport({
+  review,
   preview,
   onChooseAnother,
   onApply,
 }: {
+  review: ImportReview;
   preview: ImportPreview;
   onChooseAnother: () => void;
   onApply: () => void;
 }) {
   const { isHidden } = useAmountsVisibility();
+  const [reviewedSequence, setReviewedSequence] = useState(review.sequence);
+  const hasChanged = reviewedSequence !== review.sequence;
+  const [showAllRows, setShowAllRows] = useState(false);
+  const rows = showAllRows ? preview.rows : preview.rows.slice(0, 3);
 
   return (
     <Panel title="Review import" bodyClassName="space-y-5">
@@ -732,11 +907,19 @@ function ReviewImport({
         </div>
       </dl>
 
+      {hasChanged && (
+        <Alert className="border-warning/50">
+          <AlertTitle>The portfolio changed during review</AlertTitle>
+          <AlertDescription>
+            Check the updated changes below before applying this file.
+          </AlertDescription>
+        </Alert>
+      )}
+      <HoldingChanges changes={review.changes} />
       {preview.warnings.length > 0 ? (
         <Alert className="border-foreground/30">
           <AlertTitle>
-            {preview.warnings.length} import warning
-            {preview.warnings.length === 1 ? "" : "s"}
+            {formatCount(preview.warnings.length, "import warning")}
           </AlertTitle>
           <AlertDescription>
             <ul className="list-disc space-y-1 pl-4">
@@ -746,36 +929,33 @@ function ReviewImport({
             </ul>
           </AlertDescription>
         </Alert>
-      ) : (
-        <p className="text-sm text-muted-foreground">No warnings.</p>
-      )}
+      ) : null}
 
       <div>
         <div className="flex items-baseline justify-between gap-3">
-          <h3 className="text-sm font-medium">Sample rows</h3>
+          <h3 className="text-sm font-medium">File rows</h3>
           <p className="number text-xs text-muted-foreground">
-            {Math.min(preview.rows.length, preview.rowCount)} of{" "}
-            {preview.rowCount.toLocaleString("en-IN")}
+            {rows.length} of {preview.rowCount.toLocaleString("en-IN")}
           </p>
         </div>
         {preview.rows.length > 0 ? (
           <ul className="mt-2 divide-y divide-border/70 border-y border-border/70">
-            {preview.rows.map((row, index) => {
+            {rows.map((row, index) => {
               const summary = summarizePreviewRow(row);
               return (
                 <li
                   key={index}
-                  className="grid grid-cols-[6rem_minmax(0,1fr)_auto] items-baseline gap-3 py-3"
+                  className="grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 gap-y-1 py-3 sm:grid-cols-[6rem_minmax(0,1fr)_auto]"
                 >
-                  <span className="text-xs text-muted-foreground">
+                  <span className="col-span-2 text-xs text-muted-foreground sm:col-span-1">
                     {summary.kind}
                   </span>
                   <span className="min-w-0">
-                    <span className="block truncate text-sm">
+                    <span className="block wrap-break-word text-sm">
                       {summary.title}
                     </span>
                     {summary.detail ? (
-                      <span className="mt-0.5 block truncate text-xs text-muted-foreground">
+                      <span className="mt-0.5 block wrap-break-word text-xs text-muted-foreground">
                         {summary.detail}
                       </span>
                     ) : null}
@@ -791,18 +971,35 @@ function ReviewImport({
           </ul>
         ) : (
           <p className="mt-2 text-sm text-muted-foreground">
-            No sample rows available.
+            No rows available.
           </p>
+        )}
+        {preview.rows.length > 3 && (
+          <Button
+            className="mt-2"
+            variant="ghost"
+            size="sm"
+            aria-expanded={showAllRows}
+            onClick={() => setShowAllRows(!showAllRows)}
+          >
+            {showAllRows ? "Show fewer rows" : "View all file rows"}
+          </Button>
         )}
       </div>
 
-      <div className="flex flex-col-reverse gap-2 border-t border-border/70 pt-5 sm:flex-row sm:justify-end">
+      <div className="flex flex-col-reverse gap-2 sm:flex-row sm:justify-end">
         <Button variant="outline" onClick={onChooseAnother}>
           Choose another file
         </Button>
-        <Button disabled={preview.rowCount === 0} onClick={onApply}>
-          Apply import
-        </Button>
+        {hasChanged ? (
+          <Button onClick={() => setReviewedSequence(review.sequence)}>
+            Confirm updated review
+          </Button>
+        ) : (
+          <Button disabled={preview.rowCount === 0} onClick={onApply}>
+            Apply import
+          </Button>
+        )}
       </div>
     </Panel>
   );
@@ -826,12 +1023,15 @@ function ImportHistorySkeleton() {
   );
 }
 
-function historyWorkflow(batch: {
-  status: string;
-  committedAt: number | null;
-  processedAt: number | null;
-  errorMessage: string | null;
-}) {
+function historyWorkflow(
+  batch: {
+    status: string;
+    committedAt: number | null;
+    processedAt: number | null;
+    errorMessage: string | null;
+  },
+  isUploading: boolean,
+) {
   if (batch.committedAt || batch.status === "committed") {
     return { label: "Applied", variant: "positive" as const };
   }
@@ -842,13 +1042,14 @@ function historyWorkflow(batch: {
     return { label: "Applying", variant: "secondary" as const };
   }
   if (batch.status === "parsed" || batch.processedAt) {
-    return { label: "Ready to apply", variant: "warning" as const };
+    return { label: "Ready to review", variant: "warning" as const };
   }
-  if (
-    batch.status === "awaiting_upload" ||
-    batch.status === "uploaded" ||
-    batch.status === "parsing"
-  ) {
+  if (batch.status === "awaiting_upload") {
+    return isUploading
+      ? { label: "Uploading", variant: "secondary" as const }
+      : { label: "Upload not finished", variant: "outline" as const };
+  }
+  if (batch.status === "uploaded" || batch.status === "parsing") {
     return { label: "Preparing", variant: "secondary" as const };
   }
   return { label: "Not applied", variant: "outline" as const };
@@ -896,27 +1097,23 @@ function importPreview(
   };
 }
 
-function parsePreviewRows(value: string): PreviewRow[] {
-  try {
-    const rows: unknown = JSON.parse(value);
-    return Array.isArray(rows) ? rows.filter(isPreviewRow) : [];
-  } catch {
-    return [];
-  }
-}
-
 function summarizePreviewRow(row: PreviewRow) {
   const kind = readString(row.kind);
   const currency = readString(row.currency);
 
   if (kind === "holding") {
     const quantity = readNumber(row.quantity);
+    const accountName = readString(row.accountName);
+    const assetLabel = readableValue(row.assetClass);
+    const isNamedAfterAsset =
+      accountName?.toLowerCase() === assetLabel?.toLowerCase();
+
     return {
       kind: "Holding",
       title: readString(row.instrumentName) ?? "Portfolio holding",
       detail: [
-        readString(row.accountName),
-        readableValue(row.assetClass),
+        isNamedAfterAsset ? undefined : accountName,
+        assetLabel,
         quantity === undefined
           ? undefined
           : `${formatQuantity(quantity)} units`,
@@ -971,10 +1168,6 @@ function summarizePreviewRow(row: PreviewRow) {
   };
 }
 
-function isPreviewRow(value: unknown): value is PreviewRow {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function readString(value: unknown) {
   return typeof value === "string" && value.trim() ? value : undefined;
 }
@@ -998,10 +1191,12 @@ function safeFormatDate(value: unknown) {
 
 function formatPreviewCurrency(value: unknown, currency?: string) {
   const amount = readNumber(value);
-  return amount === undefined ? undefined : formatCurrency(amount, currency);
-}
 
-function formatFileSize(sizeBytes: number) {
-  const megabytes = sizeBytes / (1024 * 1024);
-  return `${megabytes < 0.1 ? megabytes.toFixed(2) : megabytes.toFixed(1)} MB`;
+  if (amount === undefined) return undefined;
+  if (currency && currency !== "USD" && currency !== "INR")
+    return `${formatQuantity(amount)} ${currency}`;
+
+  return Number.isInteger(amount)
+    ? formatCurrency(amount, currency)
+    : formatUnitPrice(amount, currency);
 }

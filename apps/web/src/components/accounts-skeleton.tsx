@@ -35,21 +35,15 @@ export function ProfileSkeleton({ title }: { title: string }) {
 
 export function AccountsSkeleton() {
   return (
-    <div role="status" aria-label="Loading accounts">
-      <div className="hidden grid-cols-[2fr_1fr_1fr_1fr] gap-4 border-b py-3 text-xs text-muted-foreground md:grid">
-        {["Name", "Provider", "Type", "Currency"].map((label) => (
-          <span key={label}>{label}</span>
-        ))}
-      </div>
+    <div
+      role="status"
+      aria-label="Loading accounts"
+      className="divide-y divide-border/70 border-y border-border/70"
+    >
       {[0, 1, 2].map((row) => (
-        <div
-          key={row}
-          className="grid grid-cols-[1fr_auto] gap-4 border-b py-5 md:grid-cols-[2fr_1fr_1fr_1fr]"
-        >
+        <div key={row} className="space-y-3 py-4">
           <Skeleton className="h-4 w-40" />
-          <Skeleton className="h-4 w-20" />
           <Skeleton className="h-3 w-28" />
-          <Skeleton className="hidden h-3 w-12 md:block" />
         </div>
       ))}
     </div>

@@ -88,10 +88,14 @@ describe("allocation preparation", () => {
 
 describe("compact INR axis ticks", () => {
   it("scales across the Indian numbering thresholds", () => {
-    expect(compactInr(940)).toBe("Rs 940");
-    expect(compactInr(12000)).toBe("Rs 12k");
-    expect(compactInr(250000)).toBe("Rs 3L");
-    expect(compactInr(-30000000)).toBe("Rs -3Cr");
+    expect(compactInr(940)).toBe("₹940");
+    expect(compactInr(12000)).toBe("₹12k");
+    expect(compactInr(-30000000)).toBe("−₹3Cr");
+  });
+
+  it("keeps fractional ticks distinct instead of rounding them together", () => {
+    expect(compactInr(225000)).toBe("₹2.25L");
+    expect(compactInr(250000)).toBe("₹2.5L");
   });
 });
 
@@ -118,6 +122,29 @@ describe("DOM-free chart scenes", () => {
     const svg = renderChartSvg(scene, { ariaLabel: "Current value over time" });
     expect(svg).toContain('aria-label="Current value over time"');
     expect(svg).not.toMatch(/NaN|Infinity/);
+  });
+
+  it("spaces snapshots by elapsed time rather than by position", () => {
+    const rows = prepareTimeline([
+      { snapshotDate: "2026-01-01", currentValue: 100 },
+      { snapshotDate: "2026-01-11", currentValue: 110 },
+      { snapshotDate: "2026-04-11", currentValue: 120 },
+    ]);
+    const scene = createChartScene(
+      buildTimelineDefinition(rows, {
+        currentLabel: "Current value",
+        investedLabel: "Invested",
+        hasInvested: false,
+      }),
+      { width: 640, height: 264 },
+    );
+    const [first, second, third] = scene.points.map((point) => point.x);
+
+    expect(first).toBeDefined();
+    expect(Number(third) - Number(second)).toBeCloseTo(
+      9 * (Number(second) - Number(first)),
+      3,
+    );
   });
 
   it("renders one finite donut arc per surviving slice", () => {

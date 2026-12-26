@@ -6,6 +6,7 @@ import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { api } from "@investment-sync/backend/api";
 import { Button } from "../../components/ui/button";
+import { OperationMessage } from "./operation-message";
 import { useManagementOperation } from "./use-management-operation";
 
 export function AcceptInvitation({ token }: { token: string }) {
@@ -37,9 +38,7 @@ export function AcceptInvitation({ token }: { token: string }) {
             : "Accept invitation as viewer"}
         </Button>
       )}
-      <p role="status" className="text-sm">
-        {operation.message}
-      </p>
+      <OperationMessage result={operation.result} />
     </div>
   );
 }

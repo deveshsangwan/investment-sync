@@ -8,6 +8,7 @@ import { api, type Id } from "@investment-sync/backend/api";
 import { ArrowLeft, Plus, Umbrella } from "lucide-react";
 import { ConvexSessionGate } from "@/app/convex-provider";
 import { ConvexQueryBoundary } from "@/components/convex-query-boundary";
+import { useHoldingsNavigation } from "@/components/holdings-navigation";
 import {
   EmptyState,
   PageHeader,
@@ -33,6 +34,8 @@ export function ManualEntryClient({
 }: {
   initialPolicyId?: string;
 }) {
+  const { pageOrigin } = useHoldingsNavigation();
+
   return (
     <PageShell>
       <PageHeader
@@ -40,11 +43,11 @@ export function ManualEntryClient({
         description="Add a ULIP or update its value using figures from your insurer's app."
         before={
           <Link
-            href="/holdings"
+            href={pageOrigin.href}
             className="mb-4 inline-flex items-center gap-1.5 text-xs text-muted-foreground hover:text-foreground"
           >
             <ArrowLeft className="size-3.5" aria-hidden="true" />
-            Holdings
+            {pageOrigin.label}
           </Link>
         }
       />
@@ -314,6 +317,7 @@ function ManualEntryData({ initialPolicyId }: { initialPolicyId?: string }) {
             <Button
               variant="ghost"
               size="sm"
+              className="-my-2"
               disabled={isSubmitting || isPublishing}
               onClick={() => select({ ...selection, mode: "create" })}
             >

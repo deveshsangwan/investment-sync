@@ -60,6 +60,18 @@ export function useAuth() {
   );
 }
 
+export function SignedIn({ children }: { children: ReactNode }) {
+  const { subject } = useContext(AuthContext);
+
+  return subject ? children : null;
+}
+
+export function SignedOut({ children }: { children: ReactNode }) {
+  const { subject } = useContext(AuthContext);
+
+  return subject ? null : children;
+}
+
 export function SignInButton({ children }: { children: ReactNode }) {
   return children;
 }

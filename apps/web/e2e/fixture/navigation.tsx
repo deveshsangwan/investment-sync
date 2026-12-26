@@ -1,15 +1,36 @@
 import { useSyncExternalStore, type AnchorHTMLAttributes } from "react";
+import { flushSync } from "react-dom";
+
+const listeners = new Set<() => void>();
+let pathname = window.location.pathname;
+
+function showPage(nextPathname: string) {
+  pathname = nextPathname;
+  flushSync(() => listeners.forEach((listener) => listener()));
+}
+
+window.addEventListener("popstate", () => showPage(window.location.pathname));
 
 function subscribe(listener: () => void) {
-  window.addEventListener("popstate", listener);
-  return () => window.removeEventListener("popstate", listener);
+  listeners.add(listener);
+
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+function pathnameOf(href: string) {
+  return new URL(href, window.location.href).pathname;
 }
 
 export function usePathname() {
-  return useSyncExternalStore(subscribe, () => window.location.pathname);
+  return useSyncExternalStore(subscribe, () => pathname);
 }
 
-export default function Link(props: AnchorHTMLAttributes<HTMLAnchorElement>) {
+export default function Link({
+  onNavigate,
+  ...props
+}: AnchorHTMLAttributes<HTMLAnchorElement> & { onNavigate?: () => void }) {
   return (
     <a
       {...props}
@@ -18,8 +39,9 @@ export default function Link(props: AnchorHTMLAttributes<HTMLAnchorElement>) {
 
         if (!props.href) return;
 
+        if (onNavigate) flushSync(onNavigate);
         window.history.pushState({}, "", props.href);
-        window.dispatchEvent(new PopStateEvent("popstate"));
+        showPage(pathnameOf(props.href));
       }}
     />
   );
@@ -29,7 +51,7 @@ export function useRouter() {
   return {
     replace(href: string) {
       window.history.replaceState({}, "", href);
-      window.dispatchEvent(new PopStateEvent("popstate"));
+      showPage(pathnameOf(href));
     },
   };
 }

@@ -1,6 +1,4 @@
-import Link from "next/link";
-import { FileUp } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { ImportStatementButton } from "@/components/import-statement-button";
 import { AccountsPageSkeleton } from "@/components/accounts-skeleton";
 import { PageHeader, PageShell } from "@/components/portfolio-ui";
 import { PortfolioContentSkeleton } from "@/components/portfolio-skeleton";
@@ -27,13 +25,7 @@ export function PageLoading({ page }: { page: LoadingPage }) {
       {page === "imports" ? (
         <PageHeader
           title="Imports"
-          description="Select a statement, check what was detected, then apply it. Nothing changes in your portfolio until you apply."
-          meta={
-            <p className="text-xs text-muted-foreground">
-              Source files are kept for 30 days. Import history stays available
-              after a file expires.
-            </p>
-          }
+          description="Nothing is added to your portfolio until you apply it."
         />
       ) : page === "overview" || page === "holdings" || page === "accounts" ? (
         <PageHeader
@@ -44,21 +36,8 @@ export function PageLoading({ page }: { page: LoadingPage }) {
                 ? "Holdings"
                 : "Accounts"
           }
-          description={
-            page === "holdings"
-              ? "The positions behind your portfolio."
-              : page === "accounts"
-                ? "Your household, portfolio accounts, and what happens to your files."
-                : undefined
-          }
-          action={
-            <Button asChild>
-              <Link href="/uploads">
-                <FileUp className="size-4" aria-hidden="true" />
-                Import statement
-              </Link>
-            </Button>
-          }
+          hasAmounts={page !== "accounts"}
+          action={<ImportStatementButton inHeader />}
         />
       ) : (
         <div
@@ -93,10 +72,7 @@ export function PageLoading({ page }: { page: LoadingPage }) {
                 ))}
               </div>
               <div className="rounded-2xl border bg-card p-5">
-                <h2 className="text-[0.82rem] font-semibold">
-                  Select a portfolio export
-                </h2>
-                <div className="mt-4 flex flex-col items-center rounded-2xl border border-dashed px-5 py-10">
+                <div className="flex flex-col items-center rounded-2xl border border-dashed px-5 py-10">
                   <Skeleton className="size-5" />
                   <Skeleton className="mt-3 h-4 w-52" />
                   <Skeleton className="mt-3 h-4 w-80" />
@@ -126,7 +102,6 @@ export function PageLoading({ page }: { page: LoadingPage }) {
               </div>
               <div>
                 <h2 className="text-[0.82rem] font-semibold">Recent imports</h2>
-                <Skeleton className="mt-2 h-3 w-96" />
                 <LoadingRows />
               </div>
             </>

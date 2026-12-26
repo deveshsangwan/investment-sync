@@ -5,6 +5,7 @@ import type { FunctionReturnType } from "convex/server";
 import { useMutation } from "convex/react";
 import { api } from "@investment-sync/backend/api";
 import { Button } from "../../components/ui/button";
+import { OperationMessage } from "./operation-message";
 import {
   managementInputClass,
   useManagementOperation,
@@ -39,6 +40,11 @@ function AccountRow({
   const [isEditing, setEditing] = useState(false);
   const [name, setName] = useState(account.name);
   const operation = useManagementOperation();
+  const details = [
+    account.provider === account.name ? null : account.provider,
+    account.currency,
+    account.isArchived ? "Archived" : "Active",
+  ].filter(Boolean);
 
   return (
     <li className="py-4">
@@ -46,8 +52,7 @@ function AccountRow({
         <div className="min-w-0">
           <p className="break-words text-sm font-medium">{account.name}</p>
           <p className="mt-1 text-xs text-muted-foreground">
-            {account.provider} · {account.currency} ·{" "}
-            {account.isArchived ? "Archived" : "Active"}
+            {details.join(" · ")}
           </p>
         </div>
         {isOwner && (
@@ -96,9 +101,10 @@ function AccountRow({
             }, "Account renamed.");
           }}
         >
-          <label className="flex-1 text-sm">
+          <label className="min-w-48 flex-1 text-sm">
             Account name
             <input
+              autoFocus
               required
               maxLength={120}
               value={name}
@@ -123,9 +129,14 @@ function AccountRow({
           </Button>
         </form>
       )}
-      <p role="status" className="mt-2 text-sm">
-        {operation.message}
-      </p>
+      <OperationMessage
+        result={
+          isEditing && operation.result?.status === "success"
+            ? null
+            : operation.result
+        }
+        className="mt-2"
+      />
     </li>
   );
 }

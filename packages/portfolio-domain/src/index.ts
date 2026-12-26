@@ -1,4 +1,7 @@
-export { buildPortfolioPublication } from "./publication";
+export {
+  buildPortfolioPublication,
+  previewHoldingChanges,
+} from "./publication";
 export { valuePortfolioPublication } from "./valuation";
 export { canonicalDecimal, decimalToDisplayNumber } from "./numeric";
 export {

@@ -75,11 +75,27 @@ export function labelize(value: string) {
 }
 
 export function formatDate(value: string | number | Date) {
+  // A statement date has no timezone. Real events, such as uploads, use local time.
+  const isCalendarDate =
+    typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/.test(value);
+
   return new Intl.DateTimeFormat("en-IN", {
+    timeZone: isCalendarDate ? "UTC" : undefined,
     day: "2-digit",
     month: "short",
     year: "numeric",
   }).format(new Date(value));
+}
+
+export function formatExpiry(timestamp: number) {
+  return new Intl.DateTimeFormat("en-IN", {
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+    hour: "numeric",
+    minute: "2-digit",
+    timeZoneName: "short",
+  }).format(timestamp);
 }
 
 export function formatAsOfDate(value: string | number | Date) {
@@ -129,6 +145,20 @@ const usdPrecise = new Intl.NumberFormat("en-US", {
   maximumFractionDigits: 2,
 });
 
+const inrUnitPrice = new Intl.NumberFormat("en-IN", {
+  style: "currency",
+  currency: "INR",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
+
+const usdUnitPrice = new Intl.NumberFormat("en-US", {
+  style: "currency",
+  currency: "USD",
+  minimumFractionDigits: 2,
+  maximumFractionDigits: 4,
+});
+
 /**
  * Splits an exact amount so a headline can set the rupees large and keep the
  * paise readable but quiet. The fraction includes its separator.
@@ -139,6 +169,26 @@ export function formatCurrencyParts(value: number, currency?: string | null) {
   return separator === -1
     ? { lead: text, fraction: "" }
     : { lead: text.slice(0, separator), fraction: text.slice(separator) };
+}
+
+/** Per-unit prices and NAVs lose meaning when rounded to whole rupees. */
+export function formatUnitPrice(value: number, currency?: string | null) {
+  return (currency === "USD" ? usdUnitPrice : inrUnitPrice).format(value);
+}
+
+/** "1 row", "1,100 rows". */
+export function formatCount(count: number, noun: string) {
+  return `${count.toLocaleString("en-IN")} ${noun}${count === 1 ? "" : "s"}`;
+}
+
+export function formatFileSize(sizeBytes: number) {
+  if (sizeBytes === 0) return "0 KiB";
+
+  const kibibytes = sizeBytes / 1024;
+
+  if (kibibytes < 1024) return `${Math.max(1, Math.round(kibibytes))} KiB`;
+
+  return `${(kibibytes / 1024).toFixed(1)} MiB`;
 }
 
 /** Signed money for outcomes: the sign is part of the reading, not decoration. */

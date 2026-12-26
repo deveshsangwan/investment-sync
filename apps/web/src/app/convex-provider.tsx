@@ -22,6 +22,7 @@ import { ConvexProviderWithClerk } from "convex/react-clerk";
 import { usePathname } from "next/navigation";
 import { ErrorState, PageShell } from "@/components/portfolio-ui";
 import { HoldingsNavigationProvider } from "@/components/holdings-navigation";
+import { HouseholdLabel } from "@/components/household-label";
 import { QueryCacheProvider } from "./query-cache-provider";
 
 type ConvexSessionStatus =
@@ -304,6 +305,7 @@ function HouseholdScope({
       }
     >
       <QueryCacheProvider key={scope} enabled={enabled && !isHouseholdLoading}>
+        {enabled && current ? <HouseholdLabel role={current.role} /> : null}
         <HoldingsNavigationProvider>{children}</HoldingsNavigationProvider>
       </QueryCacheProvider>
     </ConvexSessionContext.Provider>

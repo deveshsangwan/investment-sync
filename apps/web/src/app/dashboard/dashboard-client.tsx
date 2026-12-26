@@ -10,6 +10,7 @@ import {
 } from "@/components/instrument-identity";
 import {
   Activity,
+  Info,
   ChevronDown,
   ChevronRight,
   ArrowDownRight,
@@ -20,15 +21,16 @@ import {
   Database,
   Minus,
   TrendingUp,
-  UploadCloud,
 } from "lucide-react";
 import { EmptyPortfolio } from "@/components/dashboard-states";
+import { ImportStatementButton } from "@/components/import-statement-button";
 import {
   AllocationDonutChart,
   PortfolioTimelineChart,
 } from "@/components/portfolio-charts";
 import {
   EmptyState,
+  Outcome,
   PageHeader,
   PageShell,
   PortfolioContentSkeleton,
@@ -36,6 +38,7 @@ import {
   SectionCard,
   StatRail,
   RailStat,
+  toneClass,
   toneOf,
 } from "@/components/portfolio-ui";
 import { Button } from "@/components/ui/button";
@@ -44,9 +47,11 @@ import {
   formatSignedPercent,
   formatPercent,
   labelize,
+  numberOrUndefined,
   qualityLabel,
   sourceLabel,
 } from "@/lib/format";
+import type { DatedHolding } from "@/lib/snapshot-dates";
 import { cn } from "@/lib/utils";
 import { api } from "@investment-sync/backend/api";
 import { useCachedQuery } from "@/app/query-cache-provider";
@@ -112,17 +117,11 @@ function DashboardData() {
               value={summary.currentValue}
               className="text-4xl font-semibold tracking-tight sm:text-5xl"
             />
-            <p className="mt-3 text-sm text-muted-foreground">
-              Total value
-              {valuationDate
-                ? ` as of ${formatDate(valuationDate)}`
-                : ", date unavailable"}
-            </p>
-            {holdingsDate && valuationDate !== holdingsDate ? (
-              <p className="mt-1 text-xs text-muted-foreground">
-                Holdings last updated {formatDate(holdingsDate)}
-              </p>
-            ) : null}
+            <ValuationDates
+              holdings={holdings}
+              valuationDate={valuationDate}
+              rates={summary.exchangeRates}
+            />
           </div>
           <StatRail>
             <RailStat
@@ -235,12 +234,14 @@ function DashboardData() {
                           className={cn(
                             "number",
                             item.assetClass !== "nps" &&
-                              (gain >= 0 ? "positive" : "negative"),
+                              toneClass(toneOf(gain)),
                           )}
                         >
-                          {item.assetClass === "nps"
-                            ? formatPercent(rate?.xirr)
-                            : `${gain > 0 ? "+" : ""}${formatInr(gain)}`}
+                          {item.assetClass === "nps" ? (
+                            formatPercent(rate?.xirr)
+                          ) : (
+                            <Money value={gain} signed />
+                          )}
                         </dd>
                       </div>
                     </dl>
@@ -278,9 +279,11 @@ function DashboardData() {
                     <p className="number text-sm font-semibold">
                       {formatInr(holding.currentValueInInr)}
                     </p>
-                    <div className="mt-1">
-                      <PnlValue value={holding.pnlAmountInInr} />
-                    </div>
+                    <Outcome
+                      amount={holding.pnlAmountInInr}
+                      percent={numberOrUndefined(holding.pnlPercent)}
+                      className="mt-1 text-xs"
+                    />
                   </div>
                 </Link>
               </li>
@@ -426,6 +429,91 @@ function DashboardData() {
   );
 }
 
+function ValuationDates({
+  holdings,
+  valuationDate,
+  rates,
+}: {
+  holdings: readonly DatedHolding[];
+  valuationDate: string | null;
+  rates: readonly { rate: number; fetchedAt: string; isStale: boolean }[];
+}) {
+  const accounts = new Map<
+    string,
+    { name: string; oldest: string; latest: string }
+  >();
+
+  for (const { accountId, accountName, snapshotDate } of holdings) {
+    const account = accounts.get(accountId);
+
+    if (!account) {
+      accounts.set(accountId, {
+        name: accountName,
+        oldest: snapshotDate,
+        latest: snapshotDate,
+      });
+      continue;
+    }
+
+    if (snapshotDate < account.oldest) account.oldest = snapshotDate;
+    if (snapshotDate > account.latest) account.latest = snapshotDate;
+  }
+
+  const ordered = [...accounts.values()].sort((a, b) =>
+    a.oldest.localeCompare(b.oldest),
+  );
+  const oldest = ordered[0]?.oldest;
+  const hasOlder = oldest && valuationDate && oldest < valuationDate;
+  const hasRange = ordered.some((account) => account.latest !== oldest);
+
+  return (
+    <div className="mt-3 text-muted-foreground">
+      <p className="text-sm">
+        Portfolio value ·{" "}
+        {valuationDate ? formatDate(valuationDate) : "Date unavailable"}
+      </p>
+      {hasOlder || rates.length > 0 ? (
+        <details className="mono-disclosure mt-1 text-xs">
+          <summary className="flex min-h-9 cursor-pointer items-center gap-1.5 hover:text-foreground">
+            <Info aria-hidden="true" className="size-3.5" />
+            {hasOlder
+              ? `${hasRange ? "Some holdings" : "Holdings"} are from ${formatDate(oldest)}`
+              : "Valuation details"}
+            <ChevronDown className="size-3.5" aria-hidden="true" />
+          </summary>
+          <dl className="max-w-sm divide-y">
+            {ordered.map((account, index) => (
+              <div key={index} className="flex justify-between gap-4 py-2">
+                <dt className="min-w-0 wrap-break-word text-foreground">
+                  {account.name}
+                </dt>
+                <dd className="number text-right">
+                  {formatDate(account.oldest)}
+                  {account.latest !== account.oldest &&
+                    ` – ${formatDate(account.latest)}`}
+                </dd>
+              </div>
+            ))}
+            {rates.map((rate) => (
+              <div
+                key={rate.fetchedAt}
+                className="flex justify-between gap-4 py-2"
+              >
+                <dt className="text-foreground">
+                  USD/INR{rate.isStale ? " (stale)" : ""}
+                </dt>
+                <dd className="number text-right">
+                  {rate.rate} · {formatDate(rate.fetchedAt.slice(0, 10))}
+                </dd>
+              </div>
+            ))}
+          </dl>
+        </details>
+      ) : null}
+    </div>
+  );
+}
+
 function LatestImportSummary() {
   const latestCommittedImport = useCachedQuery(api.imports.latestCommitted);
 
@@ -445,17 +533,7 @@ function LatestImportSummary() {
 
 function DashboardHeader() {
   return (
-    <PageHeader
-      title="Portfolio"
-      action={
-        <Button asChild>
-          <Link href="/uploads">
-            <UploadCloud className="size-4" aria-hidden="true" />
-            Import statement
-          </Link>
-        </Button>
-      }
-    />
+    <PageHeader title="Portfolio" action={<ImportStatementButton inHeader />} />
   );
 }
 
@@ -586,37 +664,6 @@ function RateValue({
     >
       <Icon className="size-3.5" aria-hidden="true" />
       <span className="number">{formatPercent(value)}</span>
-    </span>
-  );
-}
-
-function PnlValue({ value }: { value: number | null }) {
-  const { formatInr } = useAmountFormatters();
-
-  if (value === null || !Number.isFinite(value)) {
-    return (
-      <span className="inline-flex items-center gap-1 text-xs font-medium text-muted-foreground">
-        <Minus className="size-3.5" aria-hidden="true" />
-        <span className="number">N/A</span>
-      </span>
-    );
-  }
-
-  const Icon = value > 0 ? ArrowUpRight : value < 0 ? ArrowDownRight : Minus;
-  const label = value > 0 ? "Gain" : value < 0 ? "Loss" : "No change";
-
-  return (
-    <span
-      className={cn(
-        "inline-flex items-center gap-1 text-xs font-semibold",
-        value > 0 && "positive",
-        value < 0 && "negative",
-        value === 0 && "text-muted-foreground",
-      )}
-      aria-label={`${label} ${formatInr(value)}`}
-    >
-      <Icon className="size-3.5" aria-hidden="true" />
-      <span className="number">{formatInr(value)}</span>
     </span>
   );
 }

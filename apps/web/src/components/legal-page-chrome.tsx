@@ -1,30 +1,14 @@
-import { SignedOut } from "@clerk/nextjs";
 import Link from "next/link";
-import { WalletCards } from "lucide-react";
-import { Button } from "@/components/ui/button";
+import { PublicHeader } from "@/components/public-header";
 
 export function LegalHeader() {
   return (
-    <SignedOut>
+    <>
       <a className="skip-link" href="#legal-content">
         Skip to legal content
       </a>
-      <header className="mx-auto flex h-16 w-full max-w-[84rem] items-center justify-between px-5 sm:px-8 lg:px-12">
-        <Link
-          href="/"
-          aria-label="Investment Sync home"
-          className="flex items-center gap-2.5 text-sm font-semibold tracking-[-0.01em]"
-        >
-          <span className="grid size-8 place-items-center rounded-full bg-foreground text-background">
-            <WalletCards className="size-4" aria-hidden="true" />
-          </span>
-          Investment Sync
-        </Link>
-        <Button asChild size="sm" variant="ghost">
-          <Link href="/sign-in">Sign in</Link>
-        </Button>
-      </header>
-    </SignedOut>
+      <PublicHeader />
+    </>
   );
 }
 

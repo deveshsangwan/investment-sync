@@ -31,7 +31,6 @@ export function PortfolioIllustration() {
           <path d="M0 56H200M0 28H200" stroke="currentColor" opacity=".12" />
           <path
             className="portfolio-draw"
-            pathLength="1"
             d="M0 55L23 47L44 49L67 34L89 38L112 25L135 30L157 15L178 19L200 5"
             stroke="currentColor"
             strokeWidth="2"

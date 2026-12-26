@@ -38,6 +38,7 @@ import {
   numberOrUndefined,
   qualityLabel,
 } from "@/lib/format";
+import { describeSnapshotDates } from "@/lib/snapshot-dates";
 import { ConvexSessionGate } from "../../../convex-provider";
 import { ConvexQueryBoundary } from "@/components/convex-query-boundary";
 
@@ -97,7 +98,6 @@ function AssetClassData({ assetClass }: { assetClass: AssetClass }) {
 function AssetClassContent({ data }: { data: AssetClassDetail }) {
   const { summary } = data;
   const meta = assetClassMeta(data.assetClass);
-  const asOfDate = data.holdings[0]?.snapshotDate;
 
   return (
     <>
@@ -109,7 +109,9 @@ function AssetClassContent({ data }: { data: AssetClassDetail }) {
           />
           <p className="mt-3 text-sm text-muted-foreground">
             {summary.holdingCount} {meta.unit}
-            {asOfDate ? ` · dated ${formatDate(asOfDate)}` : ""}
+            {data.holdings.length > 0
+              ? `, ${describeSnapshotDates(data.holdings)}`
+              : ""}
           </p>
         </div>
 
@@ -236,7 +238,9 @@ function PositionsSection({
                 <TableRow>
                   <TableHead>Holding</TableHead>
                   <TableHead>{exited ? "Last seen" : "Account"}</TableHead>
-                  <TableHead className="text-right">Value</TableHead>
+                  <TableHead className="text-right">
+                    {exited ? "Last recorded value" : "Value"}
+                  </TableHead>
                   <TableHead className="text-right">Gain or loss</TableHead>
                   <TableHead className="text-right">Return</TableHead>
                   {exited ? null : (
@@ -260,7 +264,7 @@ function PositionsSection({
           </div>
           <ul className="mt-3 md:hidden">
             {holdings.map((holding) => (
-              <li key={holding.id} className="border-b border-hairline">
+              <li key={holding.id} className="border-b border-border/70">
                 <PositionCard holding={holding} exited={exited} />
               </li>
             ))}
@@ -296,7 +300,7 @@ function PositionRow({
             <span className="block truncate font-medium">
               {holding.symbol ?? holding.instrumentName}
             </span>
-            {holding.symbol ? (
+            {holding.symbol && holding.symbol !== holding.instrumentName ? (
               <span className="mt-0.5 block max-w-[24rem] truncate text-xs text-muted-foreground">
                 {holding.instrumentName}
               </span>
@@ -319,7 +323,7 @@ function PositionRow({
       </TableCell>
       <TableCell className="text-right">
         <Outcome
-          amount={Number(holding.pnlAmount ?? 0)}
+          amount={numberOrUndefined(holding.pnlAmount)}
           currency={holding.currency}
         />
       </TableCell>
@@ -385,12 +389,12 @@ function PositionCard({
         {holding.accountName}
       </span>
       <Outcome
-        amount={Number(holding.pnlAmount ?? 0)}
+        amount={numberOrUndefined(holding.pnlAmount)}
         currency={holding.currency}
         className="text-xs"
       />
       <span className="number col-span-2 text-xs text-muted-foreground">
-        {exited ? "Last seen " : "Priced "}
+        {exited ? "Last recorded value as of " : "Priced "}
         {formatDate(holding.snapshotDate)}
       </span>
     </Link>

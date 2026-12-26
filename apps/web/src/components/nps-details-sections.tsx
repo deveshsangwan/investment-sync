@@ -29,14 +29,14 @@ export function NpsDetailsSections({
   currency: string;
   totalValue: number;
 }) {
-  const { formatCurrency } = useAmountFormatters();
+  const { formatCurrency, formatUnitPrice } = useAmountFormatters();
 
   return (
     <>
       <SectionCard
         title="NPS allocation"
         description="Tier I schemes as reported by the NPS portal."
-        className="mt-4"
+        className="mt-8"
       >
         <div className="hidden md:block">
           <Table>
@@ -44,10 +44,10 @@ export function NpsDetailsSections({
               <TableRow>
                 <TableHead>Scheme</TableHead>
                 <TableHead>Fund manager</TableHead>
-                <TableHead>Value</TableHead>
-                <TableHead>Weight</TableHead>
-                <TableHead>Units</TableHead>
-                <TableHead>NAV</TableHead>
+                <TableHead className="text-right">Value</TableHead>
+                <TableHead className="text-right">Weight</TableHead>
+                <TableHead className="text-right">Units</TableHead>
+                <TableHead className="text-right">NAV</TableHead>
               </TableRow>
             </TableHeader>
             <TableBody>
@@ -57,19 +57,19 @@ export function NpsDetailsSections({
                     {npsSchemeLabel(scheme.code)}
                   </TableCell>
                   <TableCell>{scheme.fundManager ?? "N/A"}</TableCell>
-                  <TableCell className="number font-semibold">
+                  <TableCell className="number text-right font-semibold">
                     {formatCurrency(scheme.currentValue, currency)}
                   </TableCell>
-                  <TableCell className="number">
+                  <TableCell className="number text-right">
                     {formatPercent(
                       schemeWeight(scheme.currentValue, totalValue),
                     )}
                   </TableCell>
-                  <TableCell className="number">
+                  <TableCell className="number text-right">
                     {formatQuantity(scheme.units)}
                   </TableCell>
-                  <TableCell className="number">
-                    {formatCurrency(scheme.nav, currency)}
+                  <TableCell className="number text-right">
+                    {formatUnitPrice(scheme.nav, currency)}
                   </TableCell>
                 </TableRow>
               ))}
@@ -95,9 +95,9 @@ export function NpsDetailsSections({
               </div>
               <p className="mt-3 text-xs text-muted-foreground">
                 {formatPercent(schemeWeight(scheme.currentValue, totalValue))}
-                {" / "}
-                {formatQuantity(scheme.units)} units / NAV{" "}
-                {formatCurrency(scheme.nav, currency)}
+                {" · "}
+                {formatQuantity(scheme.units)} units · NAV{" "}
+                {formatUnitPrice(scheme.nav, currency)}
               </p>
             </div>
           ))}
@@ -117,7 +117,7 @@ export function NpsDetailsSections({
               {details.contributionEvents.map((event, index) => (
                 <div
                   key={`${event.date}-${index}`}
-                  className="grid grid-cols-2 gap-3 py-3 sm:grid-cols-4"
+                  className="grid grid-cols-2 gap-3 py-3 first:pt-0 last:pb-0 sm:grid-cols-4"
                 >
                   <div>
                     <p className="text-xs capitalize text-muted-foreground">
@@ -159,15 +159,15 @@ export function NpsDetailsSections({
               {details.activities.map((activity, index) => (
                 <div
                   key={`${activity.schemeCode}-${activity.date}-${index}`}
-                  className="flex items-start justify-between gap-4 py-3"
+                  className="flex items-start justify-between gap-4 py-3 first:pt-0 last:pb-0"
                 >
                   <div>
                     <p className="font-medium">{activity.description}</p>
                     <p className="mt-1 text-xs text-muted-foreground">
-                      {npsSchemeLabel(activity.schemeCode)} /{" "}
+                      {npsSchemeLabel(activity.schemeCode)} ·{" "}
                       {formatDate(activity.date)}
                       {activity.units !== undefined
-                        ? ` / ${formatQuantity(activity.units)} units`
+                        ? ` · ${formatQuantity(activity.units)} units`
                         : ""}
                     </p>
                   </div>

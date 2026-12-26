@@ -35,10 +35,30 @@ export async function requirePublication(
   return { version, household, batch };
 }
 
+export async function isDuplicateImport(
+  ctx: QueryCtx,
+  batch: Doc<"importBatches">,
+) {
+  const duplicate = await ctx.db
+    .query("importDedupeKeys")
+    .withIndex("by_householdId_and_key", (q) =>
+      q
+        .eq("householdId", batch.householdId)
+        .eq("key", `${batch.contentHash}:${batch.parserVersion}`),
+    )
+    .unique();
+
+  return duplicate !== null;
+}
+
 export async function commitBatch(
   ctx: MutationCtx,
   batch: Doc<"importBatches">,
-  options: { stress?: boolean; forceFailure?: boolean } = {},
+  options: {
+    stress?: boolean;
+    forceFailure?: boolean;
+    reviewedSequence?: number;
+  } = {},
 ) {
   if (batch.status === "committed" && batch.committedVersionId) {
     const version = await ctx.db.get(
@@ -114,19 +134,14 @@ export async function commitBatch(
       code: "PUBLISHING_CONFLICT",
       message: "Another import is publishing. Retry after it completes.",
     });
-  const duplicate = await ctx.db
-    .query("importDedupeKeys")
-    .withIndex("by_householdId_and_key", (q) =>
-      q
-        .eq("householdId", batch.householdId)
-        .eq("key", `${batch.contentHash}:${batch.parserVersion}`),
-    )
-    .unique();
-  if (duplicate)
-    throw new ConvexError({
-      code: "CONFLICT",
-      message: "This file and parser version have already been committed",
-    });
+  if (await isDuplicateImport(ctx, batch))
+    throw new ConvexError({ code: "DUPLICATE_IMPORT" });
+
+  if (
+    options.reviewedSequence !== undefined &&
+    options.reviewedSequence !== (household.publicationSequence ?? 0)
+  )
+    throw new ConvexError({ code: "CONFLICT" });
 
   const attempt = (batch.publicationAttempt ?? 0) + 1;
   const sequence = (household.publicationSequence ?? 0) + 1;

@@ -1,6 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { ConvexError } from "convex/values";
-import { errorMessage, getPublicationOutcome } from "./use-import-workflow";
+import {
+  duplicateImportMessage,
+  errorMessage,
+  getBrowserImportFileValidationError,
+  getPublicationOutcome,
+  importFailureMessage,
+} from "./use-import-workflow";
 
 const expectation = { batchId: "selected", previousAttempt: 2 };
 
@@ -48,6 +54,15 @@ describe("import publication tracking", () => {
 });
 
 describe("import operation failures", () => {
+  it("distinguishes duplicate commits from other conflicts", () => {
+    expect(errorMessage(new ConvexError({ code: "DUPLICATE_IMPORT" }))).toBe(
+      duplicateImportMessage,
+    );
+    expect(errorMessage(new ConvexError({ code: "CONFLICT" }))).toBe(
+      "The data has changed. Reload and try again.",
+    );
+  });
+
   it("does not display network or provider messages", () => {
     expect(errorMessage(new Error("fake private storage URL"))).toBe(
       "The import could not be completed. Please try again.",
@@ -66,5 +81,27 @@ describe("import operation failures", () => {
         }),
       ),
     ).toBe("Another import is publishing. Retry after it completes.");
+  });
+});
+
+describe("import file checks", () => {
+  it("rejects an empty file before it is uploaded", () => {
+    expect(
+      getBrowserImportFileValidationError(new File([], "fake.csv")),
+    ).toContain("empty");
+    expect(
+      getBrowserImportFileValidationError(new File(["fake"], "fake.csv")),
+    ).toBeNull();
+  });
+
+  it("explains a repeated file without parser terms", () => {
+    expect(
+      importFailureMessage(
+        "This file and parser version have already been committed",
+      ),
+    ).toBe(duplicateImportMessage);
+    expect(importFailureMessage("Source file is unavailable")).toBe(
+      "Source file is unavailable",
+    );
   });
 });

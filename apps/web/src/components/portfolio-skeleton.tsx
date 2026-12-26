@@ -85,9 +85,9 @@ export function PortfolioContentSkeleton({
           >
             <div className="min-w-0 rounded-2xl border bg-card p-5">
               <h2 className="text-sm font-semibold">Value history</h2>
-              <p className="mt-2 text-xs text-muted-foreground">
-                Current value and invested capital
-              </p>
+              {isOverview ? null : (
+                <p className="mt-2 text-xs text-muted-foreground">In INR</p>
+              )}
               <div
                 className="mt-6 flex h-64 flex-col justify-between border-b border-l px-4 pb-5 pt-2"
                 aria-hidden="true"
@@ -108,7 +108,7 @@ export function PortfolioContentSkeleton({
                   ? "Asset allocation"
                   : variant === "holding"
                     ? "Position facts"
-                    : "Concentration"}
+                    : "Largest positions"}
               </h2>
               {variant === "holding"
                 ? Array.from({ length: 7 }, (_, row) => (
@@ -202,12 +202,11 @@ function HoldingRows({
     <div>
       {title && <h2 className="mb-5 text-sm font-semibold">{title}</h2>}
       {table && (
-        <div className="hidden grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr] gap-4 border-b pb-3 text-xs text-muted-foreground md:grid">
-          {["Holding", "Account", "Value", "P&L", "Return", "Updated"].map(
-            (label) => (
-              <span key={label}>{label}</span>
-            ),
-          )}
+        <div className="hidden grid-cols-[2fr_1fr_1fr_1fr_1fr] lg:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr] gap-4 border-b pb-3 text-xs text-muted-foreground md:grid">
+          {["Holding", "Account", "Value", "P&L", "Return"].map((label) => (
+            <span key={label}>{label}</span>
+          ))}
+          <span className="hidden lg:block">As of</span>
         </div>
       )}
       {table && (
@@ -215,15 +214,16 @@ function HoldingRows({
           {[0, 1, 2, 3, 4].map((row) => (
             <div
               key={row}
-              className="grid grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr] items-center gap-4 border-b py-5"
+              className="grid grid-cols-[2fr_1fr_1fr_1fr_1fr] lg:grid-cols-[2fr_1fr_1fr_1fr_1fr_1fr] items-center gap-4 border-b py-5"
             >
               <div className="flex min-w-0 items-center gap-3">
                 <Skeleton className="size-8 shrink-0" />
                 <Skeleton className="h-4 w-28" />
               </div>
-              {[0, 1, 2, 3, 4].map((cell) => (
+              {[0, 1, 2, 3].map((cell) => (
                 <Skeleton key={cell} className="h-4 w-20" />
               ))}
+              <Skeleton className="hidden h-4 w-20 lg:block" />
             </div>
           ))}
         </div>

@@ -1,13 +1,6 @@
-import { formatSignedPercent } from "@/lib/format";
+import { formatPercent, formatSignedPercent } from "@/lib/format";
 import { HideAmountsButton, Money } from "@/components/amounts";
-import {
-  AlertTriangle,
-  RefreshCw,
-  ArrowDownRight,
-  ArrowUpRight,
-  Minus,
-  type LucideIcon,
-} from "lucide-react";
+import { AlertTriangle, RefreshCw, type LucideIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -41,6 +34,7 @@ export function PageHeader({
   action,
   before,
   meta,
+  hasAmounts = true,
 }: {
   eyebrow?: string;
   title: string;
@@ -48,6 +42,8 @@ export function PageHeader({
   action?: React.ReactNode;
   before?: React.ReactNode;
   meta?: React.ReactNode;
+  /** Pages without money skip the amount visibility control. */
+  hasAmounts?: boolean;
 }) {
   return (
     <section className="mb-8 flex flex-col gap-5 pb-2 sm:flex-row sm:items-end sm:justify-between sm:gap-8">
@@ -68,8 +64,8 @@ export function PageHeader({
         ) : null}
         {meta ? <div className="mt-3">{meta}</div> : null}
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 sm:pb-0.5">
-        <HideAmountsButton />
+      <div className="flex shrink-0 flex-wrap items-center gap-2 empty:hidden sm:pb-0.5">
+        {hasAmounts ? <HideAmountsButton /> : null}
         {action}
       </div>
     </section>
@@ -325,7 +321,7 @@ export function Panel({
 /** Hairline-separated facts beside a headline amount. */
 export function StatRail({ children }: { children: React.ReactNode }) {
   return (
-    <div className="grid grid-cols-2 gap-x-8 gap-y-5 sm:grid-cols-3 lg:flex lg:items-start lg:gap-0">
+    <div className="grid grid-cols-2 gap-x-8 gap-y-5 sm:flex sm:flex-wrap sm:items-start sm:gap-x-10 lg:flex-nowrap lg:gap-0">
       {children}
     </div>
   );
@@ -377,10 +373,6 @@ export function toneClass(tone: Tone) {
   return undefined;
 }
 
-/**
- * Signed money with a direction glyph. The glyph repeats what the sign says so
- * the outcome survives without colour.
- */
 export function Outcome({
   amount,
   currency,
@@ -400,19 +392,12 @@ export function Outcome({
           className,
         )}
       >
-        <Minus className="size-3.5" aria-hidden="true" />
         N/A
       </span>
     );
   }
 
   const tone = toneOf(amount);
-  const Icon =
-    tone === "positive"
-      ? ArrowUpRight
-      : tone === "negative"
-        ? ArrowDownRight
-        : Minus;
   const spoken =
     tone === "positive" ? "Gain" : tone === "negative" ? "Loss" : "No change";
 
@@ -424,12 +409,11 @@ export function Outcome({
         className,
       )}
     >
-      <Icon className="size-3.5 shrink-0" aria-hidden="true" />
       <span className="sr-only">{spoken} </span>
       <Money value={amount} currency={currency} signed />
       {percent === undefined ? null : (
         <span className="number text-muted-foreground">
-          {formatSignedPercent(percent)}
+          ({formatPercent(percent)})
         </span>
       )}
     </span>

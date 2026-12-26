@@ -5,7 +5,9 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ManualPolicyForm } from "./manual-policy-form";
 
 vi.mock("@/components/amounts", () => ({
-  useAmountFormatters: () => ({ formatInr: (value: number) => String(value) }),
+  useAmountFormatters: () => ({
+    formatSignedCurrency: (value: number) => String(value),
+  }),
 }));
 
 afterEach(cleanup);

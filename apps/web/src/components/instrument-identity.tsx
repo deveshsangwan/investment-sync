@@ -55,6 +55,11 @@ export function InstrumentIdentity({
   secondary?: string;
   illustrative?: boolean;
 }) {
+  const title = symbol ?? name;
+  const subtitle =
+    secondary ??
+    (title !== name ? name : assetClass ? labelize(assetClass) : "Investment");
+
   return (
     <span className="mono-identity">
       <InstrumentMark
@@ -67,12 +72,9 @@ export function InstrumentIdentity({
         variant="mono"
       />
       <span className="min-w-0">
-        <span className="block truncate text-sm font-semibold">
-          {symbol ?? name}
-        </span>
+        <span className="block truncate text-sm font-semibold">{title}</span>
         <span className="mt-1 block truncate text-xs text-muted-foreground">
-          {secondary ??
-            (symbol ? name : assetClass ? labelize(assetClass) : "Investment")}
+          {subtitle}
         </span>
       </span>
     </span>

@@ -1,3 +1,9 @@
+import {
+  previewHoldingChanges,
+  type PortfolioFact,
+} from "@investment-sync/portfolio-domain";
+import { decodeFact } from "./model/portfolioEncoding";
+import { portfolioLimits, capacityError } from "./model/portfolioLimits";
 import { withMutationDiagnostics } from "./model/errors";
 import {
   paginationOptsValidator,
@@ -12,20 +18,26 @@ import {
   batchToView,
   beginParse,
   requireBatch,
+  readVerifiedRows,
   sourceFile,
 } from "./model/imports";
 import { batchView } from "./model/importValidators";
-import { commitBatch } from "./model/publication";
+import { commitBatch, isDuplicateImport } from "./model/publication";
 import { commitResultValidator } from "./model/portfolioValidators";
 import { requireApplicationWritesEnabled } from "./model/migrationFreeze";
 
 export const commit = mutation({
-  args: { batchId: v.id("importBatches") },
+  args: {
+    batchId: v.id("importBatches"),
+    reviewedSequence: v.optional(v.number()),
+  },
   returns: commitResultValidator,
-  handler: async (ctx, { batchId }) =>
+  handler: async (ctx, { batchId, reviewedSequence }) =>
     withMutationDiagnostics("imports.commit", { batchId }, async () => {
       requireApplicationWritesEnabled();
-      return commitBatch(ctx, await requireBatch(ctx, batchId, true));
+      return commitBatch(ctx, await requireBatch(ctx, batchId, true), {
+        reviewedSequence,
+      });
     }),
 });
 
@@ -243,5 +255,106 @@ export const latestCommitted = query({
       .first();
 
     return batch ? batchToView(ctx, batch) : null;
+  },
+});
+
+export const review = query({
+  args: { batchId: v.id("importBatches") },
+  returns: v.union(
+    v.null(),
+    v.object({ duplicate: v.literal(true) }),
+    v.object({
+      duplicate: v.literal(false),
+      sequence: v.number(),
+      rowsJson: v.string(),
+      changes: v.array(
+        v.object({
+          status: v.union(
+            v.literal("new"),
+            v.literal("updated"),
+            v.literal("unchanged"),
+            v.literal("exited"),
+          ),
+          account: v.string(),
+          archived: v.boolean(),
+          name: v.string(),
+          currency: v.string(),
+          previousValue: v.union(v.string(), v.null()),
+          value: v.union(v.string(), v.null()),
+        }),
+      ),
+    }),
+  ),
+  handler: async (ctx, { batchId }) => {
+    const batch = await requireBatch(ctx, batchId, true);
+
+    if (batch.status !== "parsed" || !batch.parserVersion) return null;
+    if (await isDuplicateImport(ctx, batch))
+      return { duplicate: true as const };
+
+    const household = await ctx.db.get("households", batch.householdId);
+    if (!household) throw new ConvexError({ code: "NOT_FOUND" });
+
+    const sequence = household.publicationSequence ?? 0;
+    const rows = await readVerifiedRows(ctx, batch);
+    const existingFacts: PortfolioFact[] = [];
+
+    for (const table of ["holdingSnapshots", "sourceSnapshots"] as const) {
+      const facts = await ctx.db
+        .query(table)
+        .withIndex("by_householdId_and_key", (q) =>
+          q.eq("householdId", batch.householdId),
+        )
+        .take(portfolioLimits.facts - existingFacts.length + 1);
+
+      if (existingFacts.length + facts.length > portfolioLimits.facts)
+        capacityError(
+          "Household history exceeds the supported publication capacity",
+        );
+
+      for (const fact of facts) existingFacts.push(decodeFact(fact.factJson));
+    }
+
+    const accounts = await ctx.db
+      .query("accounts")
+      .withIndex("by_householdId_and_key", (q) =>
+        q.eq("householdId", batch.householdId),
+      )
+      .take(portfolioLimits.accounts + 1);
+    if (accounts.length > portfolioLimits.accounts)
+      capacityError("Household account capacity exceeded");
+
+    const preferences = new Map(
+      accounts.map((account) => [account.key, account]),
+    );
+    const changes = previewHoldingChanges({
+      existingFacts,
+      batch: {
+        id: batch._id,
+        parserVersion: batch.parserVersion,
+        sequence: sequence + 1,
+        fallbackDate: new Date(batch.createdAt).toISOString().slice(0, 10),
+        rows,
+      },
+    });
+
+    return {
+      duplicate: false as const,
+      sequence,
+      rowsJson: JSON.stringify(rows),
+      changes: changes.map(({ status, holding, previous }) => {
+        const account = preferences.get(holding.accountKey);
+
+        return {
+          status,
+          account: account?.displayName ?? holding.row.accountName,
+          archived: account?.isArchived ?? false,
+          name: holding.row.instrumentName,
+          currency: holding.row.currency,
+          previousValue: previous?.row.currentValue ?? null,
+          value: status === "exited" ? null : holding.row.currentValue,
+        };
+      }),
+    };
   },
 });
