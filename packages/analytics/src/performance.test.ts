@@ -6,6 +6,56 @@ import {
   xirrFromValuationDeltas,
 } from "./performance";
 
+function shortWindow() {
+  return [
+    {
+      date: new Date("2026-05-30"),
+      investedAmount: 476,
+      currentValue: 476,
+    },
+    {
+      date: new Date("2026-06-06"),
+      investedAmount: 476,
+      currentValue: 596,
+    },
+  ];
+}
+
+function contributionHistory() {
+  return [
+    {
+      date: new Date("2024-07-27"),
+      investedAmount: 366.18,
+      currentValue: 304.47,
+    },
+    {
+      date: new Date("2025-08-14"),
+      investedAmount: 521.8,
+      currentValue: 701.38,
+    },
+    {
+      date: new Date("2026-06-06"),
+      investedAmount: 716.81,
+      currentValue: 1100.78,
+    },
+  ];
+}
+
+function annualHistory(currentValue: number) {
+  return [
+    {
+      date: new Date("2024-01-01"),
+      investedAmount: 1000,
+      currentValue: 900,
+    },
+    {
+      date: new Date("2025-01-01"),
+      investedAmount: 1000,
+      currentValue,
+    },
+  ];
+}
+
 describe("summarizePerformance", () => {
   it("uses exact cash-flow XIRR when transactions exist", () => {
     const summary = summarizePerformance({
@@ -68,85 +118,58 @@ describe("summarizePerformance", () => {
         },
       ],
       cashFlows: [],
-      valuations: [
-        {
-          date: new Date("2026-05-30"),
-          investedAmount: 476,
-          currentValue: 476,
-        },
-        {
-          date: new Date("2026-06-06"),
-          investedAmount: 476,
-          currentValue: 596,
-        },
-      ],
+      valuations: shortWindow(),
     });
 
     expect(summary.dataQuality).toBe("insufficient_data");
-    expect(summary.xirr).toBeUndefined();
+    expect(summary).toHaveProperty("xirr", undefined);
   });
 });
 
 describe("xirrFromValuationDeltas", () => {
-  it("estimates XIRR from invested deltas and terminal value", () => {
+  it("treats withdrawals as proceeds and ignores changes in market value between cash flows", () => {
     const rate = xirrFromValuationDeltas([
-      {
-        date: new Date("2024-07-27"),
-        investedAmount: 366.18,
-        currentValue: 304.47,
-      },
-      {
-        date: new Date("2025-08-14"),
-        investedAmount: 521.8,
-        currentValue: 701.38,
-      },
-      {
-        date: new Date("2026-06-06"),
-        investedAmount: 716.81,
-        currentValue: 1100.78,
-      },
+      { date: new Date("2025-01-01"), investedAmount: 100, currentValue: 100 },
+      { date: new Date("2025-07-01"), investedAmount: 100, currentValue: 160 },
+      { date: new Date("2026-01-01"), investedAmount: 80, currentValue: 90 },
     ]);
 
-    expect(rate).toBeDefined();
+    expect(rate).toBeCloseTo(0.1, 7);
+  });
+
+  it("estimates XIRR from invested deltas and terminal value", () => {
+    const rate = xirrFromValuationDeltas(contributionHistory());
+
     expect((rate ?? 0) * 100).toBeCloseTo(42, 0);
   });
 
   it("does not annualize short snapshot windows into unstable XIRR", () => {
-    const rate = xirrFromValuationDeltas([
-      {
-        date: new Date("2026-05-30"),
-        investedAmount: 476,
-        currentValue: 476,
-      },
-      {
-        date: new Date("2026-06-06"),
-        investedAmount: 476,
-        currentValue: 596,
-      },
-    ]);
+    const rate = xirrFromValuationDeltas(shortWindow());
 
     expect(rate).toBeUndefined();
   });
 });
 
 describe("resolveHoldingXirr", () => {
+  it("ignores a non-finite source rate and estimates from a year of valuations", () => {
+    const resolved = resolveHoldingXirr({
+      asOfDate: new Date("2025-01-01"),
+      terminalValue: 1200,
+      sourceXirr: Infinity,
+      valuations: annualHistory(1200),
+      cashFlows: [],
+    });
+
+    expect(resolved.dataQuality).toBe("estimated");
+    expect(resolved.xirr).toBeCloseTo(20, 0);
+  });
+
   it("prefers exact cash-flow XIRR over source and estimated values", () => {
     const resolved = resolveHoldingXirr({
       asOfDate: new Date("2025-01-01"),
       terminalValue: 1210,
       sourceXirr: 12,
-      valuations: [
-        {
-          date: new Date("2024-01-01"),
-          investedAmount: 1000,
-          currentValue: 900,
-        },
-        {
-          date: new Date("2025-01-01"),
-          investedAmount: 1000,
-          currentValue: 1210,
-        },
-      ],
+      valuations: annualHistory(1210),
       cashFlows: [{ date: new Date("2024-01-01"), amount: 1000, type: "buy" }],
     });
 
@@ -159,18 +182,7 @@ describe("resolveHoldingXirr", () => {
       asOfDate: new Date("2025-01-01"),
       terminalValue: 1200,
       sourceXirr: 14.5,
-      valuations: [
-        {
-          date: new Date("2024-01-01"),
-          investedAmount: 1000,
-          currentValue: 900,
-        },
-        {
-          date: new Date("2025-01-01"),
-          investedAmount: 1000,
-          currentValue: 1200,
-        },
-      ],
+      valuations: annualHistory(1200),
       cashFlows: [],
     });
 
@@ -182,23 +194,7 @@ describe("resolveHoldingXirr", () => {
     const resolved = resolveHoldingXirr({
       asOfDate: new Date("2026-06-06"),
       terminalValue: 1100.78,
-      valuations: [
-        {
-          date: new Date("2024-07-27"),
-          investedAmount: 366.18,
-          currentValue: 304.47,
-        },
-        {
-          date: new Date("2025-08-14"),
-          investedAmount: 521.8,
-          currentValue: 701.38,
-        },
-        {
-          date: new Date("2026-06-06"),
-          investedAmount: 716.81,
-          currentValue: 1100.78,
-        },
-      ],
+      valuations: contributionHistory(),
       cashFlows: [],
     });
 
@@ -210,18 +206,7 @@ describe("resolveHoldingXirr", () => {
     const resolved = resolveHoldingXirr({
       asOfDate: new Date("2026-06-06"),
       terminalValue: 596,
-      valuations: [
-        {
-          date: new Date("2026-05-30"),
-          investedAmount: 476,
-          currentValue: 476,
-        },
-        {
-          date: new Date("2026-06-06"),
-          investedAmount: 476,
-          currentValue: 596,
-        },
-      ],
+      valuations: shortWindow(),
       cashFlows: [],
     });
 
@@ -300,18 +285,7 @@ describe("resolveAssetClassXirr", () => {
           currentValue: 596,
         },
       ],
-      valuations: [
-        {
-          date: new Date("2026-05-30"),
-          investedAmount: 476,
-          currentValue: 476,
-        },
-        {
-          date: new Date("2026-06-06"),
-          investedAmount: 476,
-          currentValue: 596,
-        },
-      ],
+      valuations: shortWindow(),
     });
 
     expect(resolved).toEqual({ dataQuality: "insufficient_data" });

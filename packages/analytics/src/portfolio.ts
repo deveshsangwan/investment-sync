@@ -1,3 +1,4 @@
+import { sum, roundMoney, roundPercent } from "./numbers";
 export interface HoldingInput {
   assetClass: string;
   accountName?: string;
@@ -53,19 +54,4 @@ export function summarizePortfolio(holdings: HoldingInput[]): PortfolioSummary {
     pnlPercent,
     allocationByAssetClass,
   };
-}
-
-function sum(values: number[]): number {
-  return values.reduce(
-    (total, value) => total + (Number.isFinite(value) ? value : 0),
-    0,
-  );
-}
-
-function roundMoney(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-function roundPercent(value: number): number {
-  return Math.round(value * 100) / 100;
 }
