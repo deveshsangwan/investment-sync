@@ -31,7 +31,10 @@ import {
   holdingSnapshotTimelineRows,
   portfolioValuationRows,
 } from "./data";
-import { latestCurrentHoldings } from "./latest-holdings";
+import {
+  latestCurrentHoldings,
+  latestSourceSnapshotDate,
+} from "./latest-holdings";
 import { buildPortfolioOverview } from "./overview";
 import { getUsdInrRateIfNeeded } from "./utils";
 
@@ -70,6 +73,14 @@ describe("buildPortfolioOverview", () => {
     vi.mocked(portfolioValuationRows).mockResolvedValue([valuation]);
     vi.mocked(latestCurrentHoldings).mockResolvedValue([latestHolding]);
     vi.mocked(getUsdInrRateIfNeeded).mockResolvedValue(undefined);
+  });
+
+  it("uses a later complete declaration as the performance and overview date", async () => {
+    vi.mocked(latestSourceSnapshotDate).mockResolvedValueOnce("2026-09-01");
+    const overview = await buildPortfolioOverview({} as PortfolioContext);
+
+    expect(overview.summary.asOfDate).toBe("2026-09-01");
+    expect(overview.performance.asOfDate).toBe("2026-09-01");
   });
 
   it("adds the latest imported holdings to an older valuation timeline", async () => {

@@ -63,6 +63,33 @@ export async function exitedCurrentHoldings(
   );
 }
 
+const snapshotColumns = {
+  accountId: holdingSnapshots.accountId,
+  instrumentId: holdingSnapshots.instrumentId,
+  snapshotDate: holdingSnapshots.snapshotDate,
+  investedAmount: holdingSnapshots.investedAmount,
+  currentValue: holdingSnapshots.currentValue,
+  currency: holdingSnapshots.currency,
+  sourcePayload: holdingSnapshots.sourcePayload,
+  sourceSheet: sql<string>`coalesce(${holdingSnapshots.sourcePayload}->>'sourceSheet', '')`,
+  accountName: accounts.name,
+  provider: accounts.provider,
+};
+
+export const timelineColumns = {
+  ...snapshotColumns,
+  instrumentName: instruments.name,
+  assetClass: instruments.assetClass,
+};
+
+const historyColumns = {
+  ...snapshotColumns,
+  id: holdingSnapshots.id,
+  quantity: holdingSnapshots.quantity,
+  pnlAmount: holdingSnapshots.pnlAmount,
+  pnlPercent: holdingSnapshots.pnlPercent,
+};
+
 export async function holdingById(
   ctx: PortfolioContext,
   id: string,
@@ -71,20 +98,7 @@ export async function holdingById(
 > {
   const [selected] = await ctx.db
     .select({
-      id: holdingSnapshots.id,
-      accountId: holdingSnapshots.accountId,
-      instrumentId: holdingSnapshots.instrumentId,
-      snapshotDate: holdingSnapshots.snapshotDate,
-      quantity: holdingSnapshots.quantity,
-      investedAmount: holdingSnapshots.investedAmount,
-      currentValue: holdingSnapshots.currentValue,
-      pnlAmount: holdingSnapshots.pnlAmount,
-      pnlPercent: holdingSnapshots.pnlPercent,
-      currency: holdingSnapshots.currency,
-      sourcePayload: holdingSnapshots.sourcePayload,
-      sourceSheet: sql<string>`coalesce(${holdingSnapshots.sourcePayload}->>'sourceSheet', '')`,
-      accountName: accounts.name,
-      provider: accounts.provider,
+      ...historyColumns,
       instrumentName: instruments.name,
       symbol: instruments.symbol,
       assetClass: instruments.assetClass,
@@ -110,22 +124,7 @@ export async function holdingHistory(
   >,
 ) {
   return ctx.db
-    .select({
-      id: holdingSnapshots.id,
-      accountId: holdingSnapshots.accountId,
-      instrumentId: holdingSnapshots.instrumentId,
-      snapshotDate: holdingSnapshots.snapshotDate,
-      quantity: holdingSnapshots.quantity,
-      investedAmount: holdingSnapshots.investedAmount,
-      currentValue: holdingSnapshots.currentValue,
-      pnlAmount: holdingSnapshots.pnlAmount,
-      pnlPercent: holdingSnapshots.pnlPercent,
-      currency: holdingSnapshots.currency,
-      sourcePayload: holdingSnapshots.sourcePayload,
-      sourceSheet: sql<string>`coalesce(${holdingSnapshots.sourcePayload}->>'sourceSheet', '')`,
-      accountName: accounts.name,
-      provider: accounts.provider,
-    })
+    .select(historyColumns)
     .from(holdingSnapshots)
     .innerJoin(accounts, eq(accounts.id, holdingSnapshots.accountId))
     .where(
