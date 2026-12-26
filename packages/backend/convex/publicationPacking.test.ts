@@ -1,10 +1,12 @@
 import { expect, it } from "vitest";
 import { buildPortfolioPublication } from "@investment-sync/portfolio-domain";
-import { parseRows, utf8Bytes } from "./model/importLimits";
+import { parseRows, utf8Bytes, digest } from "./model/importLimits";
 import { portfolioLimits } from "./model/portfolioLimits";
+import { capacityRows } from "./testing/publicationCapacity";
 import { projectionRecords } from "./model/publicationProjection";
 import {
   publicationLimits,
+  publicationPackets,
   publicationPayloadChunks,
   scopeRecordSchema,
 } from "./model/publicationStages";
@@ -61,48 +63,29 @@ it("packs sparse high-cardinality scopes without exceeding the manifest or trans
     })),
   });
   expect(publication.facts).toHaveLength(portfolioLimits.facts);
-  const records = {
-    ...projectionRecords(publication.projection),
-    facts: publication.factsToPersist,
-  };
+  const records = projectionRecords(publication.projection);
   expect(records.positions).toHaveLength(2048);
   expect(records.scopes).toHaveLength(6184);
   expect(records.scopes.length).toBeLessThanOrEqual(
     portfolioLimits.historyScopeRows,
   );
-  let receiptCount = 0;
-  for (const stage of [
-    "history",
-    "positions",
-    "scopes",
-    "summary",
-    "assets",
-    "timeline",
-    "facts",
-  ] as const) {
-    const chunks = publicationPayloadChunks(
-      records[stage],
-      stage === "scopes"
-        ? records.scopes.map((row) => row.historyKeys.length)
-        : undefined,
+  const { packets, manifest } = publicationPackets(records);
+  expect(manifest).toHaveLength(packets.length);
+  expect(manifest.length).toBeLessThanOrEqual(publicationLimits.receipts);
+  for (const packet of packets) {
+    const rows: unknown = JSON.parse(packet.payloadJson);
+    if (!Array.isArray(rows)) throw new Error("Expected a packet of rows");
+    expect(rows.length).toBeLessThanOrEqual(publicationLimits.chunkRows);
+    expect(utf8Bytes(packet.payloadJson)).toBeLessThanOrEqual(
+      publicationLimits.chunkBytes,
     );
-    receiptCount += chunks.length;
-    for (const chunk of chunks) {
-      expect(chunk.count).toBeLessThanOrEqual(publicationLimits.chunkRows);
-      expect(utf8Bytes(chunk.payloadJson)).toBeLessThanOrEqual(
-        publicationLimits.chunkBytes,
-      );
-      if (stage === "scopes") {
-        const scopes = scopeRecordSchema
-          .array()
-          .parse(JSON.parse(chunk.payloadJson));
-        expect(
-          scopes.reduce((total, scope) => total + scope.historyKeys.length, 0),
-        ).toBeLessThanOrEqual(publicationLimits.scopeChunkReferences);
-      }
+    if (packet.stage === "scopes") {
+      const scopes = scopeRecordSchema.array().parse(rows);
+      expect(
+        scopes.reduce((total, scope) => total + scope.historyKeys.length, 0),
+      ).toBeLessThanOrEqual(publicationLimits.scopeChunkReferences);
     }
   }
-  expect(receiptCount).toBeLessThanOrEqual(publicationLimits.receipts);
   expect(Math.ceil(records.scopes.length / 5)).toBeGreaterThan(
     publicationLimits.receipts,
   );
@@ -119,4 +102,46 @@ it("splits dense scope packets at 500 references even when row and byte budgets 
     scopes.map((scope) => scope.historyKeys.length),
   );
   expect(chunks.map((chunk) => chunk.count)).toEqual([5, 5, 2]);
+});
+
+it("packs ordered projection receipts for migration and appends immutable facts only for native uploads", () => {
+  const publication = buildPortfolioPublication({
+    existingFacts: [],
+    batch: {
+      id: "native",
+      sequence: 1,
+      parserVersion: "fixture",
+      fallbackDate: "2025-01-01",
+      rows: capacityRows(0).slice(0, 1),
+    },
+  });
+  const records = projectionRecords(publication.projection);
+  const migration = publicationPackets(records);
+  const native = publicationPackets(records, publication.factsToPersist);
+  const stages = [
+    "history",
+    "positions",
+    "scopes",
+    "summary",
+    "assets",
+    "timeline",
+  ];
+  expect(migration.packets.map(({ stage }) => stage)).toEqual(stages);
+  expect(native.packets.map(({ stage }) => stage)).toEqual([
+    ...stages,
+    "facts",
+  ]);
+  expect(native.manifest.slice(0, -1)).toEqual(migration.manifest);
+  const expected = { ...records, facts: publication.factsToPersist };
+  for (const [i, packet] of native.packets.entries()) {
+    const payload = JSON.stringify(expected[packet.stage]);
+    expect(packet.payloadJson).toBe(payload);
+    expect(native.manifest[i]).toEqual({
+      stage: packet.stage,
+      index: 0,
+      count: expected[packet.stage].length,
+      bytes: utf8Bytes(payload),
+      digest: digest(payload),
+    });
+  }
 });
