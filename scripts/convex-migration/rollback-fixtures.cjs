@@ -464,6 +464,28 @@ function appendCommittedBatch(
   });
 }
 
+function sourceDeclaration() {
+  return {
+    kind: "source_snapshot",
+    sourceType: "manual_snapshot",
+    sourceDate: "2026-01-04",
+    accountName: "Synthetic broker",
+    provider: "Synthetic",
+    assetClass: "us_stock",
+    currency: "USD",
+    sourceGroup: "",
+    completeness: "complete",
+    metadata: { evidence: "generated-complete-report" },
+    source: {
+      group: "",
+      completeness: "complete",
+      granularity: "instrument",
+      priority: 0,
+    },
+    numericProvenance: {},
+  };
+}
+
 function holding(sourceDate, investedAmount, currentValue) {
   return {
     kind: "holding",
@@ -514,4 +536,5 @@ module.exports = {
   appendCommittedBatch,
   createRollbackFixture,
   holding,
+  sourceDeclaration,
 };
