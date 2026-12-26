@@ -48,7 +48,6 @@ function LegalLink({
   );
 }
 
-/** Legal pages read as a document: one column, hairline-separated sections. */
 export function LegalArticle({
   title,
   updatedAt,

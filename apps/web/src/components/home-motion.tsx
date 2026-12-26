@@ -2,7 +2,6 @@
 
 import { useEffect, useRef, useState } from "react";
 
-/** Start a visual sequence once, when its section enters the viewport. */
 export function HomeMotion({
   children,
   className,

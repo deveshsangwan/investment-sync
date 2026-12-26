@@ -52,27 +52,18 @@ export function PortfolioContentSkeleton({
               <Skeleton className="mt-3 h-4 w-64" />
             </div>
             <div className="grid grid-cols-2 gap-x-8 gap-y-5 sm:flex sm:flex-wrap sm:gap-6">
-              {Array.from(
-                { length: variant === "asset" ? 5 : 4 },
-                (_, index) => (
-                  <div key={index} className="min-w-0">
-                    <p className="text-xs text-muted-foreground">
-                      {
-                        [
-                          "Invested",
-                          "Gain or loss",
-                          "Return",
-                          ...(variant === "asset"
-                            ? ["Share of portfolio"]
-                            : []),
-                          "XIRR",
-                        ][index]
-                      }
-                    </p>
-                    <Skeleton className="mt-3 h-5 w-24" />
-                  </div>
-                ),
-              )}
+              {[
+                "Invested",
+                "Gain or loss",
+                "Return",
+                ...(variant === "asset" ? ["Share of portfolio"] : []),
+                "XIRR",
+              ].map((label) => (
+                <div key={label} className="min-w-0">
+                  <p className="text-xs text-muted-foreground">{label}</p>
+                  <Skeleton className="mt-3 h-5 w-24" />
+                </div>
+              ))}
             </div>
           </div>
           <div
