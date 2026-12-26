@@ -193,7 +193,11 @@ function buildReverseReplayPlan({ sourceSnapshot, targetSnapshot }) {
     newCommittedBatches,
     normalizedRowsByBatch,
   });
-  replayQuote(targetTables.currencyRates, rowsByTable.currency_rates);
+  replayQuote(
+    targetTables.currencyRates,
+    rowsByTable.currency_rates,
+    maps.currencyRates,
+  );
 
   for (const [table, rows] of Object.entries(rowsByTable))
     tables[table] = [...rows.values()];
@@ -378,7 +382,37 @@ function verifyNoConvexWrites(initialSnapshot, currentSnapshot) {
   return { targetDigest: initialDigest, unchanged: true };
 }
 
+function replayableTargetTables(tables) {
+  // Older exports predate these tables. SQL cannot restore nonempty ones.
+  const replayable = { ...tables };
+  for (const name of [
+    "householdInvites",
+    "householdAuditEvents",
+    "manualPolicies",
+    "historicalCurrencyRates",
+  ]) {
+    if (!Object.hasOwn(replayable, name)) continue;
+    if (!Array.isArray(replayable[name]) || replayable[name].length)
+      reject("unsupported_convex_writes");
+
+    delete replayable[name];
+  }
+
+  if (
+    Array.isArray(replayable.importBatches) &&
+    replayable.importBatches.some(
+      (batch) =>
+        batch?.manualPolicyId !== undefined ||
+        batch?.parserVersion === "manual-policy-v1",
+    )
+  )
+    reject("unsupported_manual_policy_batch");
+
+  return replayable;
+}
+
 function requireTargetTables(tables, schemaVersion) {
+  tables = replayableTargetTables(tables);
   if (schemaVersion === 1 && tables.sourceSnapshots === undefined)
     tables = { ...tables, sourceSnapshots: [] };
 
@@ -405,15 +439,11 @@ function normalizedRowsForBatch(chunks, batch, requireCommittedCount) {
   const rows = [];
 
   for (const [index, chunk] of current.entries()) {
-    const rawDigest =
-      typeof chunk.rowsJson === "string"
-        ? nodeCrypto.createHash("sha256").update(chunk.rowsJson).digest("hex")
-        : "";
     if (
       chunk.index !== index ||
       typeof chunk.rowsJson !== "string" ||
       Buffer.byteLength(chunk.rowsJson, "utf8") !== chunk.bytes ||
-      rawDigest !== chunk.digest
+      sha256(chunk.rowsJson) !== chunk.digest
     )
       reject("invalid_normalized_chunk");
     const part = JSON.parse(chunk.rowsJson);
@@ -465,7 +495,6 @@ function preserveNormalizedRows(
           row_number: index + 1,
           normalized_payload: payload,
           row_errors: [],
-          is_committed: false,
           created_at: legacyBatch.uploaded_at,
         };
 
@@ -480,7 +509,7 @@ function preserveNormalizedRows(
   }
 }
 
-function replayQuote(quotes, destination) {
+function replayQuote(quotes, destination, mappings) {
   for (const quote of quotes) {
     if (quote.status === "unavailable") continue;
     if (
@@ -496,6 +525,16 @@ function replayQuote(quotes, destination) {
         row.provider === quote.provider,
     );
     const fetchedAt = text(quote.fetchedAt);
+    // The migration loader stores only milliseconds, but SQL retains microseconds.
+    if (
+      previous &&
+      mappings.get(quote._id) === previous.id &&
+      quote.quoteRevision === 1 &&
+      quote.rate === previous.rate &&
+      fetchedAt === new Date(previous.fetched_at).toISOString()
+    )
+      continue;
+
     const row = {
       id: previous?.id ?? deterministicUuid("currency_rates", quote._id),
       base: quote.base,
@@ -554,6 +593,7 @@ module.exports = {
   TARGET_TABLES,
   buildReverseReplayPlan,
   deterministicUuid,
+  replayableTargetTables,
   scaled,
   verifyNoConvexWrites,
 };

@@ -19,7 +19,7 @@ const {
   verifyBeforeWrites,
   stableJson,
 } = require("./reverse-replay-postgres.cjs");
-const { readSnapshot } = require("./phase6-artifacts.cjs");
+const { readSnapshot, requireRunId } = require("./phase6-artifacts.cjs");
 const {
   artifactDigest,
   requireProductionRecovery,
@@ -48,9 +48,7 @@ async function main() {
   const mode = argumentsMap.get("mode");
   if (!["before-writes", "after-writes"].includes(mode))
     throw new Error("Pass --mode before-writes or after-writes");
-  const runId = argumentsMap.get("run-id");
-  if (!runId || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,79}$/.test(runId))
-    throw new Error("Pass a filesystem-safe run ID");
+  const runId = requireRunId(argumentsMap.get("run-id"));
   if (!["true", "false"].includes(argumentsMap.get("apply")))
     throw new Error("Pass --apply true or false explicitly");
   if (mode === "before-writes" && argumentsMap.get("apply") === "true")

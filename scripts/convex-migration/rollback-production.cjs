@@ -1,6 +1,9 @@
 const net = require("node:net");
 const nodeCrypto = require("node:crypto");
-const { TARGET_TABLES } = require("./reverse-replay-values.cjs");
+const {
+  TARGET_TABLES,
+  replayableTargetTables,
+} = require("./reverse-replay.cjs");
 const {
   digest,
   normalizeSqlTables,
@@ -90,7 +93,11 @@ function requireProductionRecovery({
     );
   }
 
-  requireProductionTarget(targetSnapshot, sourceSnapshot, convex);
+  const targetTables = requireProductionTarget(
+    targetSnapshot,
+    sourceSnapshot,
+    convex,
+  );
   const exportedAt = requireTime(targetSnapshot.exportedAt);
   if (
     exportedAt > authorizedAt ||
@@ -105,23 +112,16 @@ function requireProductionRecovery({
     )
       throw new Error("Production recovery baseline is not bound");
 
-    requireProductionTarget(baselineSnapshot, sourceSnapshot, convex);
+    const baselineTables = requireProductionTarget(
+      baselineSnapshot,
+      sourceSnapshot,
+      convex,
+    );
     if (
       requireTime(baselineSnapshot.exportedAt) > exportedAt ||
       requireTime(baselineSnapshot.exportedAt) <
         requireTime(sourceSnapshot.evaluationTime) ||
-      stableJson(
-        normalizeTargetTables(
-          baselineSnapshot.tables,
-          baselineSnapshot.schemaVersion,
-        ),
-      ) !==
-        stableJson(
-          normalizeTargetTables(
-            targetSnapshot.tables,
-            targetSnapshot.schemaVersion,
-          ),
-        ) ||
+      stableJson(baselineTables) !== stableJson(targetTables) ||
       stableJson(baselineSnapshot.mappings) !==
         stableJson(targetSnapshot.mappings)
     )
@@ -385,11 +385,10 @@ function requireConvexTarget(argumentsMap, environment, convex) {
 }
 
 function requireProductionTarget(target, source, convex) {
-  normalizeTargetTables(target?.tables, target?.schemaVersion);
-  const runs = target.tables.migrationRuns;
-  const matchingRuns = Array.isArray(runs)
-    ? runs.filter((run) => run.runKey === convex.migrationRunKey)
-    : [];
+  const tables = normalizeTargetTables(target?.tables, target?.schemaVersion);
+  const matchingRuns = tables.migrationRuns.filter(
+    (run) => run.runKey === convex.migrationRunKey,
+  );
   const run = matchingRuns[0];
   if (
     ![1, 2].includes(target?.schemaVersion) ||
@@ -408,6 +407,8 @@ function requireProductionTarget(target, source, convex) {
     throw new Error(
       "Production target does not identify the sealed source run",
     );
+
+  return tables;
 }
 
 function requireFrozenWriters(authorization, exportedAt, now) {
@@ -521,6 +522,7 @@ function normalizeTargetTables(tables, schemaVersion) {
   if (!tables || typeof tables !== "object" || Array.isArray(tables))
     throw new Error("Production recovery has malformed target tables");
 
+  tables = replayableTargetTables(tables);
   if (Object.keys(tables).sort().join() !== expectedTables.sort().join())
     throw new Error("Production recovery requires a complete target export");
 

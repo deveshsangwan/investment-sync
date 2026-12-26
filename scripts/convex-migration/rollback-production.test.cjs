@@ -371,6 +371,53 @@ test("production refuses URL, ambient PG and deployment retargeting", () => {
   }
 });
 
+test("production verification accepts empty extended inventories and refuses unreplayable or unknown tables", () => {
+  const input = productionFixture();
+  const { tables } = input.targetSnapshot;
+  const verify = () => {
+    input.targetContents = JSON.stringify(input.targetSnapshot);
+    input.authorization.targetExportDigest = artifactDigest(
+      input.targetContents,
+    );
+    return requireProductionRecovery(input);
+  };
+
+  tables.householdInvites = [];
+  assert.equal(verify().receipt.scope, "before-writes");
+  tables.householdInvites.push({ _id: "generated-invite" });
+  assert.throws(verify, { code: "unsupported_convex_writes" });
+
+  tables.householdInvites = null;
+  assert.throws(verify, { code: "unsupported_convex_writes" });
+  tables.householdInvites = [];
+  tables.unknown = [];
+  assert.throws(verify, /complete target export/);
+});
+
+test("production comparison ignores row order, preserves export order and checks mappings independently", () => {
+  const input = productionFixture();
+  const rows = [{ _id: "z" }, { _id: "a" }];
+  input.targetSnapshot.tables.portfolioSummaries = rows;
+  input.baselineSnapshot.tables.portfolioSummaries = rows.toReversed();
+  input.baselineContents = JSON.stringify(input.baselineSnapshot);
+  input.authorization.targetBaselineDigest = artifactDigest(
+    input.baselineContents,
+  );
+  const verify = () => {
+    input.targetContents = JSON.stringify(input.targetSnapshot);
+    input.authorization.targetExportDigest = artifactDigest(
+      input.targetContents,
+    );
+    return requireProductionRecovery(input);
+  };
+
+  assert.equal(verify().receipt.scope, "before-writes");
+  assert.equal(JSON.stringify(input.targetSnapshot), input.targetContents);
+
+  input.targetSnapshot.mappings.push({ targetId: "other" });
+  assert.throws(verify, /baseline changed/);
+});
+
 test("the complete production baseline rejects identity, read model and migration export divergence", () => {
   for (const table of ["users", "portfolioSummaries", "migrationRecords"]) {
     const input = productionFixture();
@@ -572,6 +619,8 @@ test("production CLI rejects malformed packets before connecting and keeps valid
   try {
     const attempts = [
       [...argv, "--apply", "true"],
+      argv.map((value) => (value === runId ? "../invalid-run" : value)),
+      argv.map((value) => (value === runId ? "a".repeat(81) : value)),
       [...argv, "--unknown", "value"],
       argv.map((value) => (value === "false" ? "yes" : value)),
       argv.map((value) => (value === "before-writes" ? "unexpected" : value)),
