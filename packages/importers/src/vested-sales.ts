@@ -1,8 +1,5 @@
-import {
-  FinancialDecimal,
-  parseSourceDecimal,
-  decimalFromLegacyNumber,
-} from "./numeric";
+import { FinancialDecimal } from "./numeric";
+import { parseVestedDecimal } from "./vested-decimal";
 import { getSourceDecimals, withSourceDecimals } from "./source-decimals";
 import type { NormalizedTransactionRow } from "./types";
 import {
@@ -52,7 +49,8 @@ export function parseVestedSales(breakdown: unknown[][], summary: unknown[][]) {
 
     for (const cells of breakdown.slice(header + 1)) {
       const record = objectFromRow(headers, cells);
-      const symbol = toStringValue(pick(record, columns.Security)).trim();
+      const symbol = securityForRow(cells, record, sheetName);
+
       if (!symbol || isTotal(symbol)) continue;
 
       const tradeDate = toIsoDate(pick(record, saleDates));
@@ -159,9 +157,8 @@ function reconcileSummary(
 
   for (const cells of rows.slice(header + 1)) {
     const record = objectFromRow(headers, cells);
-    const symbol = toStringValue(pick(record, columns.Security))
-      .trim()
-      .toUpperCase();
+    const symbol = securityForRow(cells, record, sheetName)?.toUpperCase();
+
     if (!symbol) continue;
 
     const amounts = [
@@ -204,7 +201,7 @@ function reconcileSummary(
   for (const symbol of new Set([...totals.keys(), ...actual.keys()])) {
     compareTotals(
       totals.get(symbol) ?? ["0", "0", "0", "0"],
-      actual.get(symbol) ?? ["0", "0", "0", "0"],
+      actual.get(symbol),
       symbol,
     );
   }
@@ -217,7 +214,7 @@ function reconcileSummary(
         ),
       ["0", "0", "0", "0"],
     );
-    compareTotals(reportedTotal, sum, "Total");
+    compareTotals(reportedTotal, actual.size ? sum : undefined, "Total");
   }
 }
 
@@ -231,28 +228,48 @@ function saleAmounts(transaction: NormalizedTransactionRow) {
   ];
 }
 
-function compareTotals(expected: string[], actual: string[], symbol: string) {
-  if (
-    expected.some((amount, index) =>
-      new FinancialDecimal(amount)
-        .minus(actual[index] ?? "0")
-        .abs()
-        .gt(index === 0 ? "0.0000000001" : "0.01"),
-    )
-  )
+function compareTotals(
+  expected: string[],
+  actual: string[] | undefined,
+  symbol: string,
+) {
+  const mismatch = expected.some((amount, index) => {
+    // Rounding tolerance only applies when there are lots to reconcile.
+    if (!actual) return amount !== "0";
+
+    return new FinancialDecimal(amount)
+      .minus(actual[index] ?? "0")
+      .abs()
+      .gt(index === 0 ? "0.0000000001" : "0.01");
+  });
+
+  if (mismatch) {
     throw new Error(
       `Vested realized summary does not reconcile with breakdown for ${symbol}`,
     );
+  }
 }
 
 function requiredDecimal(value: unknown, label: string) {
-  const decimal =
-    typeof value === "number" && Number.isFinite(value)
-      ? decimalFromLegacyNumber(value)
-      : parseSourceDecimal(value);
-  if (decimal === undefined)
-    throw new Error(`Vested realized sheet is missing or has invalid ${label}`);
-  return decimal;
+  return parseVestedDecimal(
+    value,
+    `Vested realized sheet is missing or has invalid ${label}`,
+  );
+}
+
+function securityForRow(
+  cells: unknown[],
+  record: Record<string, unknown>,
+  sheetName: string,
+) {
+  if (cells.every((cell) => !toStringValue(cell).trim())) return undefined;
+
+  const symbol = toStringValue(pick(record, columns.Security)).trim();
+
+  if (!symbol)
+    throw new Error(`${sheetName}: Security is required for a populated row`);
+
+  return symbol;
 }
 
 function hasContent(rows: unknown[][]) {

@@ -39,13 +39,10 @@ export function normalizeHeader(value: unknown): string {
 
 export function parseNumber(value: unknown): number | undefined {
   const rawValue = toStringValue(value);
-  if (!rawValue || rawValue === "-") return undefined;
   const isParenthesizedNegative = /\([^)]*\)/.test(rawValue);
   const raw = rawValue
     .replace(/rs\.?|inr/gi, "")
-    .replace(/[₹,$%\s\u00a0]/g, "")
-    .replace(/[()]/g, "")
-    .replace(/,/g, "");
+    .replace(/[₹,$%\s\u00a0()]/g, "");
   if (!raw || raw === "-") return undefined;
   const parsed = Number(raw);
   if (!Number.isFinite(parsed)) return undefined;
@@ -72,6 +69,16 @@ export function toIsoDate(value: unknown): string | undefined {
     const [, day = "", month = "", rawYear = ""] = indianDateMatch;
     const year = normalizeCalendarYear(rawYear);
     return validDateParts(year, Number(month), Number(day));
+  }
+
+  // Date normalizes impossible named dates (e.g. 31-Feb) into the next month.
+  const namedDate = text.replace(/\//g, "-");
+  if (
+    /^(?:\d{1,2}[-\s]+[A-Za-z]{3,}|[A-Za-z]{3,}[-\s]+\d{1,2})[-\s,]+\d{2,4}$/.test(
+      namedDate,
+    )
+  ) {
+    return sourceDateFromText(namedDate);
   }
 
   const parsed = new Date(text);
@@ -258,7 +265,7 @@ export function requireColumns(
 }
 
 export function sourceDateFromText(text: string): string | undefined {
-  const dayFirst = text.match(/(\d{1,2})[-\s]([A-Za-z]{3,})[-\s](\d{2,4})/);
+  const dayFirst = text.match(/(\d{1,2})[-\s]+([A-Za-z]{3,})[-\s,]+(\d{2,4})/);
   const monthFirst = text.match(
     /([A-Za-z]{3,})[-\s]+(\d{1,2})[-\s,]+(\d{2,4})/,
   );

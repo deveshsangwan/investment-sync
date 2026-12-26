@@ -13,6 +13,9 @@ describe("parseNumber", () => {
     expect(parseNumber("INR (1,000.25)")).toBe(-1000.25);
     expect(parseNumber("12.5%")).toBe(12.5);
     expect(parseNumber("-")).toBeUndefined();
+    expect(parseNumber("")).toBeUndefined();
+    expect(parseNumber("  ₹ - ")).toBeUndefined();
+    expect(parseNumber("Rs. (1,23,456)")).toBe(-123456);
   });
 });
 
@@ -29,6 +32,13 @@ describe("toIsoDate", () => {
     expect(toIsoDate("31/02/2026")).toBeUndefined();
     expect(toIsoDate("not a date")).toBeUndefined();
   });
+
+  it.each(["31-Feb-2026", "February 29, 2025", "31/Apr/2026"])(
+    "rejects named dates that would roll into the next month: %s",
+    (value) => {
+      expect(toIsoDate(value)).toBeUndefined();
+    },
+  );
 
   it("preserves historical two-digit years in source text", () => {
     expect(sourceDateFromText("As of 16-Jun-99")).toBe("1999-06-16");
