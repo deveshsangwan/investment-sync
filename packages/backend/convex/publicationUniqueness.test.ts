@@ -38,6 +38,12 @@ async function fixture() {
         amount: "250",
       },
       valuation,
+      {
+        ...holding,
+        kind: "source_snapshot",
+        completeness: "complete",
+        sourceGroup: holding.source.group,
+      },
     ]),
   );
   const facts = buildPortfolioPublication({
@@ -80,7 +86,8 @@ it("retains first-seen display metadata for canonically identical accounts and i
     expect(
       await ensureAccount(ctx, {
         ...account,
-        name: "fake ACCOUNT 0",
+        name: " fake ACCOUNT 0 ",
+        provider: " FAKE CAPACITY ",
         accountType: "us_stock",
         currency: "USD",
       }),
@@ -119,6 +126,9 @@ it("rejects corrupt identity contents and pre-existing duplicate logical keys", 
   await expect(
     t.run((ctx) => ensureInstrument(ctx, instrument)),
   ).rejects.toThrow("Conflicting instrument identity");
+  await expect(
+    t.run((ctx) => ensureAccount(ctx, { ...account, key: "wrong-key" })),
+  ).rejects.toThrow("Account logical key does not match identity");
   await t.run((ctx) => ctx.db.insert("accounts", account));
   await expect(t.run((ctx) => ensureAccount(ctx, account))).rejects.toThrow();
   await expect(
@@ -126,7 +136,7 @@ it("rejects corrupt identity contents and pre-existing duplicate logical keys", 
   ).rejects.toThrow("logical key does not match");
 });
 
-it("replays immutable holdings, transactions and valuations despite JSON property order", async () => {
+it("replays all four immutable fact kinds despite JSON property order", async () => {
   const { t, batch, facts } = await fixture();
   await t.run((ctx) => persistFacts(ctx, batch, facts));
   await t.run(async (ctx) => {
@@ -134,6 +144,7 @@ it("replays immutable holdings, transactions and valuations despite JSON propert
       "holdingSnapshots",
       "transactions",
       "portfolioValuations",
+      "sourceSnapshots",
     ] as const) {
       const stored = await ctx.db.query(table).first();
       if (!stored) throw new Error("Missing test fact");
@@ -153,6 +164,7 @@ it("replays immutable holdings, transactions and valuations despite JSON propert
       "holdingSnapshots",
       "transactions",
       "portfolioValuations",
+      "sourceSnapshots",
     ] as const)
       expect(await ctx.db.query(table).collect()).toHaveLength(1);
   });
@@ -217,6 +229,7 @@ it("serializes concurrent identity and immutable-fact replays to one logical doc
       "holdingSnapshots",
       "transactions",
       "portfolioValuations",
+      "sourceSnapshots",
     ] as const)
       expect(await ctx.db.query(table).collect()).toHaveLength(1);
   });
