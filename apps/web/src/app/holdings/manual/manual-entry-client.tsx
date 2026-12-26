@@ -97,10 +97,16 @@ function ManualEntryData({ initialPolicyId }: { initialPolicyId?: string }) {
     : undefined;
   const entry = activeEntry ?? selected?.entry;
   const isPublishing = entry?.status === "publishing";
-  const hasFailed = entry?.status === "parsed" && Boolean(entry.errorMessage);
   const isOwner = current?.role === "owner";
   const draftValues =
     selected?.entry?.status !== "committed" ? selected?.draftValues : null;
+  const failedDraft =
+    isOwner &&
+    draftValues &&
+    selected?.entry?.status === "parsed" &&
+    selected.entry.errorMessage
+      ? { id: selected.entry.id, message: selected.entry.errorMessage }
+      : null;
   // A migrated workbook can retain published holdings after its source batch
   // expires. Its batch status does not mean this policy has an unsaved draft.
   const formValues = draftValues ?? selected?.values;
@@ -167,15 +173,15 @@ function ManualEntryData({ initialPolicyId }: { initialPolicyId?: string }) {
   }
 
   async function retry() {
-    if (!entry || saving.current || !isOwner) return;
+    if (!failedDraft || saving.current) return;
 
     saving.current = true;
     setIsSubmitting(true);
     setError(null);
 
     try {
-      await commitEntry({ batchId: entry.id });
-      setActiveBatchId(entry.id);
+      await commitEntry({ batchId: failedDraft.id });
+      setActiveBatchId(failedDraft.id);
     } catch (cause) {
       setError(entryError(cause));
     } finally {
@@ -228,17 +234,17 @@ function ManualEntryData({ initialPolicyId }: { initialPolicyId?: string }) {
             </Link>
           </div>
         ) : null}
-        {hasFailed ? (
+        {failedDraft ? (
           <div
             role="alert"
             className="rounded-lg border border-negative/30 p-4 text-sm"
           >
             <p>
-              {entry.errorMessage?.startsWith(
+              {failedDraft.message.startsWith(
                 "This import could not be published",
               )
                 ? "The value could not be saved. Try again or update the entry."
-                : (entry.errorMessage ?? "The value could not be saved.")}
+                : failedDraft.message}
             </p>
             <Button
               className="mt-3"
@@ -376,7 +382,7 @@ function ManualEntryData({ initialPolicyId }: { initialPolicyId?: string }) {
                 <p className="mt-3 text-xs text-muted-foreground">
                   {policy.entry?.status === "publishing"
                     ? "Saving value…"
-                    : policy.entry?.status === "parsed"
+                    : policy.entry?.status === "parsed" && policy.draftValues
                       ? "Value needs saving"
                       : policy.values
                         ? formatAsOfDate(policy.values.sourceDate)

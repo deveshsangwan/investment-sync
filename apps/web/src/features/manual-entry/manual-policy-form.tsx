@@ -55,12 +55,10 @@ export function ManualPolicyForm({
 
     if (isBusy) return;
 
-    const result = inputSchema.safeParse(values);
-
-    if (!result.success) {
+    if (!parsed.success) {
       setErrors(
         Object.fromEntries(
-          result.error.issues.map((issue) => [
+          parsed.error.issues.map((issue) => [
             String(issue.path[0]),
             issue.path[0] === "sourceDate"
               ? "Choose a valid date."
@@ -71,12 +69,12 @@ export function ManualPolicyForm({
       return;
     }
 
-    if (result.data.sourceDate > today()) {
+    if (parsed.data.sourceDate > today()) {
       setErrors({ sourceDate: "Choose today or an earlier date." });
       return;
     }
 
-    await onSave(result.data);
+    await onSave(parsed.data);
   }
 
   return (
@@ -310,26 +308,24 @@ function PolicyNameField({
       />
       <FieldError field={field} message={errorMessage} />
       {isUpdating ? (
-        <>
-          <div className="flex gap-2">
-            <Button
-              type="button"
-              variant="outline"
-              size="sm"
-              onClick={finishEditing}
-            >
-              Done
-            </Button>
-            <Button
-              type="button"
-              variant="ghost"
-              size="sm"
-              onClick={cancelEditing}
-            >
-              Cancel
-            </Button>
-          </div>
-        </>
+        <div className="flex gap-2">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            onClick={finishEditing}
+          >
+            Done
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={cancelEditing}
+          >
+            Cancel
+          </Button>
+        </div>
       ) : null}
     </div>
   );
@@ -347,10 +343,13 @@ function FieldError({ field, message }: { field: string; message?: string }) {
   );
 }
 
-export function today() {
-  const date = new Date();
+const policyDate = new Intl.DateTimeFormat("en-CA", {
+  timeZone: "Asia/Kolkata",
+  year: "numeric",
+  month: "2-digit",
+  day: "2-digit",
+});
 
-  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000)
-    .toISOString()
-    .slice(0, 10);
+export function today() {
+  return policyDate.format(new Date());
 }
