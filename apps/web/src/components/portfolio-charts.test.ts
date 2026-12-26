@@ -1,7 +1,6 @@
 import { createChartScene, renderChartSvg } from "@tanstack/charts";
 import { describe, expect, it } from "vitest";
 import {
-  buildAllocationDefinition,
   buildTimelineDefinition,
   compactInr,
   prepareAllocation,
@@ -33,8 +32,6 @@ describe("timeline preparation", () => {
   });
 
   it("keys rows by snapshot date rather than filtered position", () => {
-    // 1400 is index 2 of the input but index 1 after filtering.
-    expect(rows[1]?.key).toBe("2026-03-31");
     expect(rows.map((row) => row.key)).toEqual([
       "2026-01-31",
       "2026-03-31",
@@ -42,19 +39,12 @@ describe("timeline preparation", () => {
     ]);
   });
 
-  it("keeps source lineage and per-row invested semantics", () => {
-    expect(rows[0]?.origin).toBe(timelineInput[0]);
+  it("keeps gaps for missing invested amounts", () => {
     expect(rows.map((row) => row.investedAmount)).toEqual([
       1000,
       undefined,
       1300,
     ]);
-  });
-
-  it("derives a stable key from Date inputs too", () => {
-    const date = new Date("2026-06-30T00:00:00.000Z");
-    const [row] = prepareTimeline([{ snapshotDate: date, currentValue: 1 }]);
-    expect(row?.key).toBe("2026-06-30T00:00:00.000Z");
   });
 });
 
@@ -70,19 +60,8 @@ describe("allocation preparation", () => {
     expect(rows[0]?.label).toBe("Mutual funds");
   });
 
-  it("keeps weight and source lineage", () => {
+  it("keeps weights for the surviving assets", () => {
     expect(rows.map((row) => row.weight)).toEqual([50, 30, undefined]);
-    expect(rows[2]?.origin).toBe(allocationInput[4]);
-  });
-
-  it("colors each slice by its source index, not its filtered position", () => {
-    // us_equity (index 1) and gold (index 3) are filtered out, so fixed_deposit
-    // stays on chart-3 and nps on chart-5 rather than sliding to chart-2/3.
-    expect(rows.map((row) => row.color)).toEqual([
-      "hsl(var(--chart-1))",
-      "hsl(var(--chart-3))",
-      "hsl(var(--chart-5))",
-    ]);
   });
 });
 
@@ -103,8 +82,6 @@ describe("DOM-free chart scenes", () => {
   it("renders finite timeline geometry and an accessible name", () => {
     const rows = prepareTimeline(timelineInput);
     const definition = buildTimelineDefinition(rows, {
-      currentLabel: "Current value",
-      investedLabel: "Invested",
       hasInvested: true,
     });
     const scene = createChartScene(definition, { width: 640, height: 264 });
@@ -132,36 +109,16 @@ describe("DOM-free chart scenes", () => {
     ]);
     const scene = createChartScene(
       buildTimelineDefinition(rows, {
-        currentLabel: "Current value",
-        investedLabel: "Invested",
         hasInvested: false,
       }),
       { width: 640, height: 264 },
     );
     const [first, second, third] = scene.points.map((point) => point.x);
 
-    expect(first).toBeDefined();
     expect(Number(third) - Number(second)).toBeCloseTo(
       9 * (Number(second) - Number(first)),
       3,
     );
-  });
-
-  it("renders one finite donut arc per surviving slice", () => {
-    const rows = prepareAllocation(allocationInput);
-    const scene = createChartScene(buildAllocationDefinition(rows), {
-      width: 208,
-      height: 208,
-    });
-
-    expect(scene.points).toHaveLength(rows.length);
-    // A null group would cost the tooltip its automatic asset-class title.
-    expect(scene.points.map((point) => point.group)).toEqual(
-      rows.map((row) => row.label),
-    );
-    const svg = renderChartSvg(scene, { ariaLabel: "Portfolio allocation" });
-    expect(svg).toContain('aria-label="Portfolio allocation"');
-    expect(svg).not.toMatch(/NaN|Infinity/);
   });
 });
 

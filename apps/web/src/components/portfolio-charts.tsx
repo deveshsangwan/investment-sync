@@ -5,17 +5,15 @@ import { useMemo } from "react";
 import { useAmountFormatters, useAmountsVisibility } from "./amounts";
 import { areaY, defineChart, lineY } from "@tanstack/charts";
 import { decorative } from "@tanstack/charts/mark/decorative";
-import { pie, polar, radialArc } from "@tanstack/charts/polar";
 import { Chart } from "@tanstack/charts/react";
 import { scaleLinear } from "@tanstack/charts/scales/linear";
 import { tooltip } from "@tanstack/charts/tooltip";
 import { formatDate, formatInr, formatPercent, labelize } from "../lib/format";
-import { cn } from "../lib/utils";
 
 type ChartValue = string | number | null | undefined;
 
 type TimelinePoint = {
-  snapshotDate: string | Date;
+  snapshotDate: string;
   currentValue: ChartValue;
   investedAmount?: ChartValue;
 };
@@ -26,36 +24,25 @@ type AllocationPoint = {
   weight: ChartValue;
 };
 
-/** One timeline datum that survived filtering, keyed by its snapshot date. */
 export type TimelineRow = {
   key: string;
   /** Epoch milliseconds, so gaps between snapshots keep their real length. */
   time: number;
   currentValue: number;
   investedAmount?: number;
-  origin: TimelinePoint;
 };
 
-/** One allocation slice that survived filtering, keyed by its asset class. */
 export type AllocationRow = {
   assetClass: string;
   label: string;
   currentValue: number;
   weight?: number;
-  color: string;
-  origin: AllocationPoint;
 };
 
 const investedColor = "hsl(var(--chart-6))";
 
-const allocationColors = [
-  "hsl(var(--chart-1))",
-  "hsl(var(--chart-2))",
-  "hsl(var(--chart-3))",
-  "hsl(var(--chart-4))",
-  "hsl(var(--chart-5))",
-  "hsl(var(--chart-6))",
-];
+const currentLabel = "Current value";
+const investedLabel = "Invested";
 
 // Two decimals keep neighbouring ticks such as 2.25L and 2.5L distinct.
 const compactNumber = new Intl.NumberFormat("en-IN", {
@@ -64,54 +51,28 @@ const compactNumber = new Intl.NumberFormat("en-IN", {
 
 // 264px surface plus the 24px legend row is the original 288px footprint.
 const timelineChartHeight = 264;
-// Recharts drew a 2 degree wedge gap; radians here.
-const allocationGapAngle = (2 * Math.PI) / 180;
 
-export function PortfolioTimelineChart({
-  data,
-  className,
-  currentLabel = "Current value",
-  investedLabel = "Invested",
-  showInvested = true,
-}: {
-  data: TimelinePoint[];
-  className?: string;
-  currentLabel?: string;
-  investedLabel?: string;
-  showInvested?: boolean;
-}) {
+export function PortfolioTimelineChart({ data }: { data: TimelinePoint[] }) {
   const { isHidden } = useAmountsVisibility();
   const rows = useMemo(() => prepareTimeline(data), [data]);
   const currentColor = timelineOutcomeColor(rows);
-  const hasInvested =
-    showInvested && rows.some((row) => row.investedAmount !== undefined);
+  const hasInvested = rows.some((row) => row.investedAmount !== undefined);
 
   const definition = useMemo(
-    () =>
-      buildTimelineDefinition(rows, {
-        currentLabel,
-        investedLabel,
-        hasInvested,
-        currentColor,
-      }),
-    [rows, hasInvested, currentLabel, investedLabel, currentColor],
+    () => buildTimelineDefinition(rows, { hasInvested, currentColor }),
+    [rows, hasInvested, currentColor],
   );
 
   if (isHidden) {
     return (
-      <div
-        className={cn(
-          "grid h-72 place-items-center text-sm text-muted-foreground",
-          className,
-        )}
-      >
+      <div className="grid h-72 place-items-center text-sm text-muted-foreground">
         Amounts hidden
       </div>
     );
   }
 
   return (
-    <div className={cn("flex w-full flex-col", className)}>
+    <div className="flex w-full flex-col">
       <div
         className="mb-2 flex flex-wrap justify-end gap-4 text-xs text-muted-foreground"
         aria-hidden="true"
@@ -182,26 +143,23 @@ export function AllocationDonutChart({ data }: { data: AllocationPoint[] }) {
   );
 }
 
-/** Drops points with no usable current value, keeping input order and lineage. */
 export function prepareTimeline(data: TimelinePoint[]): TimelineRow[] {
   return data.flatMap((point) => {
     const currentValue = numberValue(point.currentValue);
     if (currentValue === undefined) return [];
     return [
       {
-        key: timelineKey(point.snapshotDate),
+        key: point.snapshotDate,
         time: new Date(point.snapshotDate).getTime(),
         currentValue,
         investedAmount: numberValue(point.investedAmount),
-        origin: point,
       },
     ];
   });
 }
 
-/** Drops slices with no positive current value, keeping input order and lineage. */
 export function prepareAllocation(data: AllocationPoint[]): AllocationRow[] {
-  return data.flatMap((item, index) => {
+  return data.flatMap((item) => {
     const currentValue = numberValue(item.currentValue);
     if (currentValue === undefined || currentValue <= 0) return [];
     return [
@@ -210,27 +168,17 @@ export function prepareAllocation(data: AllocationPoint[]): AllocationRow[] {
         label: labelize(item.assetClass),
         currentValue,
         weight: numberValue(item.weight),
-        // Keyed to the source index so filtering cannot shift palette colors.
-        color:
-          allocationColors[index % allocationColors.length] ??
-          "hsl(var(--chart-1))",
-        origin: item,
       },
     ];
   });
 }
 
-/** Complete timeline definition; memoize it against exactly these arguments. */
 export function buildTimelineDefinition(
   rows: TimelineRow[],
   {
-    currentLabel,
-    investedLabel,
     hasInvested,
     currentColor = "hsl(var(--chart-1))",
   }: {
-    currentLabel: string;
-    investedLabel: string;
     hasInvested: boolean;
     currentColor?: string;
   },
@@ -331,51 +279,6 @@ export function buildTimelineDefinition(
   });
 }
 
-/** Complete donut definition; memoize it against exactly these rows. */
-export function buildAllocationDefinition(rows: AllocationRow[]) {
-  const slices = pie(rows, {
-    value: "currentValue",
-    gapAngle: allocationGapAngle,
-  });
-  return defineChart({
-    marks: [
-      polar({
-        inset: 4,
-        radiusRatio: 0.86,
-        marks: [
-          radialArc(slices, {
-            key: "assetClass",
-            // `z` is what populates point.group; without it the tooltip drops
-            // its automatic asset-class title even though color is set.
-            z: "label",
-            color: "label",
-            // 62% / 86% of the Recharts outer radius.
-            innerRadius: ({ radius }) => radius * 0.72,
-            stroke: "hsl(var(--card))",
-            strokeWidth: 3,
-          }),
-        ],
-      }),
-    ],
-    color: {
-      domain: rows.map((row) => row.label),
-      range: rows.map((row) => row.color),
-    },
-    tooltip: {
-      use: tooltip,
-      items: [
-        { id: "value", text: (point) => formatInr(point.datum.currentValue) },
-        { id: "weight", text: (point) => formatPercent(point.datum.weight) },
-      ],
-    },
-  });
-}
-
-/** Stable across filtering because it never reads a filtered-array index. */
-function timelineKey(value: string | Date): string {
-  return value instanceof Date ? value.toISOString() : String(value);
-}
-
 function numberValue(value: ChartValue): number | undefined {
   if (value === null || value === undefined || value === "") return undefined;
   const parsed = Number(value);
@@ -399,11 +302,7 @@ export function compactInr(value: number): string {
 
 export function timelineOutcomeColor(rows: TimelineRow[]) {
   const latest = rows.reduce<TimelineRow | undefined>(
-    (result, row) =>
-      !result ||
-      new Date(row.origin.snapshotDate) > new Date(result.origin.snapshotDate)
-        ? row
-        : result,
+    (result, row) => (!result || row.time > result.time ? row : result),
     undefined,
   );
 
