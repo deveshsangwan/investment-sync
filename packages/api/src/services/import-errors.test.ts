@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest";
 import { Effect } from "effect";
 import { SourceWritesPausedError } from "../source-writes";
 import {
-  duplicateImportError,
   publicImportError,
   importEffect,
   importErrorHttpStatus,
@@ -78,19 +77,22 @@ describe("toImportError", () => {
   });
 
   it("finds the duplicate violation nested inside cause chains", () => {
-    // postgres-js wraps driver errors, so the violation is rarely on the
-    // surface object.
     const nested = {
       message: "insert failed",
-      cause: { cause: { code: "23505", constraint: COMMITTED_INDEX } },
+      cause: { cause: { code: "23505", constraint_name: COMMITTED_INDEX } },
     };
-    expect(toImportError(nested)).toBeInstanceOf(ImportConflictError);
+
+    expect(publicImportError(toImportError(nested))).toMatchObject({
+      status: 409,
+      code: "DUPLICATE_IMPORT",
+      message: "Duplicate Import",
+    });
   });
 
   it("does not treat other unique violations as duplicate imports", () => {
     const error = toImportError({
       code: "23505",
-      constraint: "households_owner_user_id_unique",
+      constraint_name: "households_owner_user_id_unique",
     });
     expect(error).toBeInstanceOf(ImportPersistenceError);
     expect(error.message).toBe("Import operation failed");
@@ -101,12 +103,6 @@ describe("toImportError", () => {
     const error = toImportError(cause);
     expect(error).toBeInstanceOf(ImportPersistenceError);
     expect((error as ImportPersistenceError).cause).toBe(cause);
-  });
-});
-
-describe("duplicateImportError", () => {
-  it("always carries the message the transport layer surfaces", () => {
-    expect(duplicateImportError().message).toBe("Duplicate Import");
   });
 });
 
