@@ -60,8 +60,10 @@ describe("Vested realized lots", () => {
   });
 
   it("keeps unrealized-only exports compatible", () => {
-    expect(parseExactImportFile(vestedWorkbook()).rows).toHaveLength(2);
-    expect(parseExactImportFile(vestedWorkbook()).warnings).toEqual([]);
+    const result = parseExactImportFile(vestedWorkbook());
+
+    expect(result.rows).toHaveLength(2);
+    expect(result.warnings).toEqual([]);
   });
 
   it("warns when summary reconciliation is unavailable", () => {

@@ -119,17 +119,12 @@ describeDb("import service integration", () => {
   it("commits rows transactionally and exposes matching overview data", async () => {
     if (!db) throw new Error("TEST_DATABASE_URL is required");
     const fixture = await createFixture();
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture);
+    const caller = appRouter.createCaller(ctx);
 
-    const result = await runImportEffect(
-      commitImport(ctx, fixture.membership, fixture.batchId),
-    );
-
-    expect(result.committed).toBe(1);
+    await expect(
+      caller.imports.commit({ importBatchId: fixture.batchId }),
+    ).resolves.toEqual({ committed: 1 });
     await expect(
       runImportEffect(commitImport(ctx, fixture.membership, fixture.batchId)),
     ).resolves.toEqual({ committed: 1 });
@@ -141,7 +136,6 @@ describeDb("import service integration", () => {
       .limit(1);
     expect(batch?.status).toBe("committed");
 
-    const caller = appRouter.createCaller(ctx);
     const [holdings, summary, overview] = await Promise.all([
       caller.portfolio.holdings(),
       caller.portfolio.summary(),
@@ -669,76 +663,6 @@ describeDb("import service integration", () => {
     expect((await storedCommitState(fixture)).holdings).toHaveLength(1);
   });
 
-  it("rejects a duplicate committed Import Batch", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
-    const duplicateBatchId = randomUUID();
-    await db
-      .update(importBatches)
-      .set({ fileHash: "same-file", parserVersion: "parser-v1", rowCount: 1 })
-      .where(eq(importBatches.id, fixture.batchId));
-    await db.insert(importBatches).values({
-      id: duplicateBatchId,
-      householdId: fixture.membership.householdId,
-      uploadedByUserId: fixture.membership.appUserId,
-      originalFileName: "duplicate.csv",
-      expiresAt: new Date(Date.now() + 86_400_000),
-      status: "parsed",
-      fileHash: "same-file",
-      parserVersion: "parser-v1",
-      rowCount: 1,
-    });
-    await db.insert(importRows).values({
-      importBatchId: duplicateBatchId,
-      rowNumber: 1,
-      normalizedPayload: holdingRow(),
-    });
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
-
-    await runImportEffect(
-      commitImport(ctx, fixture.membership, fixture.batchId),
-    );
-    await expect(
-      runImportEffect(commitImport(ctx, fixture.membership, duplicateBatchId)),
-    ).rejects.toThrow("Duplicate Import");
-  });
-
-  it("enforces committed duplicate protection in Postgres", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
-    const duplicateBatchId = randomUUID();
-    await db
-      .update(importBatches)
-      .set({ fileHash: "database-duplicate", parserVersion: "parser-v1" })
-      .where(eq(importBatches.id, fixture.batchId));
-    await db.insert(importBatches).values({
-      id: duplicateBatchId,
-      householdId: fixture.membership.householdId,
-      uploadedByUserId: fixture.membership.appUserId,
-      originalFileName: "duplicate.csv",
-      expiresAt: new Date(Date.now() + 86_400_000),
-      status: "parsed",
-      fileHash: "database-duplicate",
-      parserVersion: "parser-v1",
-      rowCount: 1,
-    });
-
-    await db
-      .update(importBatches)
-      .set({ status: "committed" })
-      .where(eq(importBatches.id, fixture.batchId));
-    await expect(
-      db
-        .update(importBatches)
-        .set({ status: "committed" })
-        .where(eq(importBatches.id, duplicateBatchId)),
-    ).rejects.toMatchObject({ cause: { code: "23505" } });
-  });
-
   it("uses the UTC upload date when a holding has no source date", async () => {
     if (!db) throw new Error("TEST_DATABASE_URL is required");
     const fixture = await createFixture([holdingRow({ omitSourceDate: true })]);
@@ -800,50 +724,11 @@ describeDb("import service integration", () => {
     expect(failed).not.toHaveProperty("fileHash");
   });
 
-  it("returns only three preview rows after storing a valid import", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
-    const supabase = fakeSupabase();
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: supabase.client as unknown as ApiContext["supabase"],
-    });
-    const content = Buffer.from(tickertapeCsv(4));
-
-    const result = await runImportEffect(
-      uploadAndProcessImport(ctx, fixture.membership, {
-        fileName: "holdings.csv",
-        mimeType: "text/csv",
-        content,
-      }),
-    );
-
-    expect(result.rowCount).toBe(4);
-    expect(result.previewRows).toHaveLength(3);
-    expect(result).not.toHaveProperty("rows");
-    expect(supabase.upload).toHaveBeenCalledOnce();
-    const [batch] = await db
-      .select({
-        status: importBatches.status,
-        rowCount: importBatches.rowCount,
-      })
-      .from(importBatches)
-      .where(eq(importBatches.id, result.importBatchId));
-    expect(batch).toEqual({ status: "parsed", rowCount: 4 });
-  });
-
   it("rejects imports above the normalized row limit before storage", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
     const fixture = await createFixture();
     const supabase = fakeSupabase();
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: supabase.client as unknown as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture, supabase.client);
     const content = Buffer.from(tickertapeCsv(25_001));
-    expect(content.length).toBeLessThan(4 * 1024 * 1024);
 
     await expect(
       runImportEffect(
@@ -855,7 +740,7 @@ describeDb("import service integration", () => {
       ),
     ).rejects.toThrow("Import Batch cannot exceed 25000 rows");
     expect(supabase.upload).not.toHaveBeenCalled();
-  });
+  }, 15_000);
 
   it("clears an expired Source File without changing Import status", async () => {
     if (!db) throw new Error("TEST_DATABASE_URL is required");

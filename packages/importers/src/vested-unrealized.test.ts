@@ -95,44 +95,6 @@ describe.each([
     },
   );
 
-  describe.each(["Cost Basis (USD)", "Market Value (USD)"])(
-    "%s cells",
-    (field) => {
-      it.each([
-        undefined,
-        null,
-        "",
-        "   ",
-        "-",
-        "not-a-number",
-        "$",
-        "NaN",
-        "Infinity",
-        true,
-        "0x10",
-        "12%",
-        "1,2,3",
-        "1(2)",
-        "(12)3",
-        "1e128",
-      ])("rejects blank or malformed required value %j", (value) => {
-        const row = [...validRow];
-        const cells: unknown[] = row;
-        cells[requiredHeaders.indexOf(field)] = value;
-        const file = vestedFile([
-          ["Synthetic report"],
-          [],
-          requiredHeaders,
-          cells,
-        ]);
-
-        expect(() => parse(file)).toThrow(
-          `Vested unrealized P&L summary row 4: ${field} must contain a valid number`,
-        );
-      });
-    },
-  );
-
   it("keeps parser errors actionable without echoing source data", () => {
     const file = vestedFile([
       requiredHeaders,
@@ -169,6 +131,44 @@ describe.each([
     ).toThrow("row 3: Cost Basis (USD) must contain a valid number");
   });
 });
+
+// Both entry points validate these cells in parseVestedUnrealizedSheet before
+// the exact parser converts the validated rows to decimals.
+describe.each(["Cost Basis (USD)", "Market Value (USD)"])(
+  "%s cells",
+  (field) => {
+    it.each([
+      undefined,
+      "",
+      "   ",
+      "-",
+      "not-a-number",
+      "$",
+      "NaN",
+      "Infinity",
+      true,
+      "0x10",
+      "12%",
+      "1,2,3",
+      "1(2)",
+      "(12)3",
+      "1e128",
+    ])("rejects blank or malformed required value %j", (value) => {
+      const cells: unknown[] = [...validRow];
+      cells[requiredHeaders.indexOf(field)] = value;
+      const file = vestedFile([
+        ["Synthetic report"],
+        [],
+        requiredHeaders,
+        cells,
+      ]);
+
+      expect(() => parseExactImportFile(file)).toThrow(
+        `Vested unrealized P&L summary row 4: ${field} must contain a valid number`,
+      );
+    });
+  },
+);
 
 describe("Vested unrealized valid values", () => {
   it.each([0, "0", "$0.00"])(

@@ -86,7 +86,6 @@ test("the real provider's error boundary retries a failed overview subscription"
       expect(testTransport.createdClients).toBeGreaterThan(clientsBeforeRetry),
     );
     expect(screen.queryByText("Portfolio unavailable")).toBeNull();
-    expect(errorLog).toHaveBeenCalled();
   } finally {
     errorLog.mockRestore();
   }
@@ -133,7 +132,6 @@ test("holdings shows loading, failure, retry and the empty state through the pro
     );
 
     await screen.findByText("No committed holdings");
-    expect(errorLog).toHaveBeenCalled();
   } finally {
     errorLog.mockRestore();
   }

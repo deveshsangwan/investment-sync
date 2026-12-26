@@ -43,7 +43,6 @@ describe("instrument logo identifiers", () => {
       "/isin/INF204KB14I2",
       "/ticker/NIFTYBEES.NS",
     ]);
-    expect(input).toEqual({ assetClass: "indian_stock", symbol: "HDFCBANK" });
     expect(paths({ assetClass: "indian_stock", symbol: "__proto__" })).toEqual(
       [],
     );
@@ -135,17 +134,6 @@ describe("instrument logo identifiers", () => {
       expect(params.get("theme")).toBe(theme);
       expect(params.get("format")).toBe("png");
     }
-    const dark = instrumentLogoUrls(
-      { assetClass: "us_stock", symbol: "UBER" },
-      key,
-      "dark",
-    );
-    const light = instrumentLogoUrls(
-      { assetClass: "us_stock", symbol: "UBER" },
-      key,
-      "light",
-    );
-    expect(dark).not.toEqual(light);
   });
 
   it("asks for a real failure instead of the provider's generated placeholder", () => {

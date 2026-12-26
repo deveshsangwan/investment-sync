@@ -9,7 +9,7 @@
     "dev": "expo start",
     "ios": "expo start --ios",
     "lint": "eslint .",
-    "test": "vitest run && pnpm run test:native",
+    "test": "vitest run --poolOptions.forks.singleFork && pnpm run test:native",
     "typecheck": "tsc-rs --noEmit",
     "test:native": "jest --runInBand"
   },

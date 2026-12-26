@@ -1,6 +1,6 @@
 # Application UI tests
 
-Required CI coverage has two parts. The existing `verify` job runs the native screen suite alongside the workspace tests and mandatory SQL integration tests. `browser-product-flow` runs Chromium against production React components and a fresh, real local Convex backend. Neither job needs application secrets or skips tests when credentials are missing.
+Required CI coverage has two parts. The `verify` check requires both `static-checks` and `tests`. They run in parallel. The latter runs the native screen suite alongside the workspace tests and mandatory SQL integration tests. `browser-product-flow` runs Chromium against production React components and a fresh, real local Convex backend. Neither job needs application secrets or skips tests when credentials are missing.
 
 ## Native screen baseline
 

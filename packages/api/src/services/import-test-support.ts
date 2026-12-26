@@ -39,7 +39,7 @@ export function testDatabase(): Database | undefined {
  * ids; this is a dedicated test database.
  *
  * ponytail: relies on the suites sharing one database serially
- * (--no-file-parallelism). Give each file its own schema if that stops holding.
+ * (Vitest singleFork). Give each file its own schema if that stops holding.
  */
 export async function resetDatabase(db: Database) {
   // The migration suite locks users before cascading account deletes. Acquire
