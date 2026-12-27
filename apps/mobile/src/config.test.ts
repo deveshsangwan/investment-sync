@@ -23,6 +23,19 @@ describe("mobile backend configuration", () => {
   );
 
   it.each([
+    ["HTTPS://FAKE.convex.cloud", "https://fake.convex.cloud"],
+    [" https://fake.convex.cloud ", "https://fake.convex.cloud"],
+    ["http://localhost:3210/", "http://localhost:3210"],
+  ])("returns the canonical deployment origin for %s", (convexUrl, origin) => {
+    expect(readMobileConfiguration({ convexUrl, clerkPublishableKey })).toEqual(
+      {
+        convexUrl: origin,
+        clerkPublishableKey,
+      },
+    );
+  });
+
+  it.each([
     "",
     "not a URL",
     "http://remote.example",
