@@ -218,6 +218,16 @@ export async function migrate(tables = fixtures()) {
   vi.stubEnv("MIGRATION_MODE", "synthetic");
   const t = convexTest(schema, modules);
   await t.mutation(internal.migration.begin, beginArguments(tables));
+  await loadAndFinalize(t, tables);
+  await t.mutation(internal.migration.completeRun, { runKey });
+  await publishHouseholds(t, tables);
+
+  return t;
+}
+
+type MigrationTest = Awaited<ReturnType<typeof migrate>>;
+
+export async function loadAndFinalize(t: MigrationTest, tables: LegacyTables) {
   for (const table of legacyTables)
     for (const row of tables[table])
       await t.mutation(internal.migration.loadRecord, {
@@ -230,12 +240,15 @@ export async function migrate(tables = fixtures()) {
       runKey,
       legacyBatchId: String(batch.id),
     });
-  await t.mutation(internal.migration.completeRun, { runKey });
+}
+
+export async function publishHouseholds(
+  t: MigrationTest,
+  tables: LegacyTables,
+) {
   for (const household of tables.households)
     await t.action(internal.migrationPublication.publish, {
       runKey,
       legacyHouseholdId: String(household.id),
     });
-
-  return t;
 }

@@ -1,9 +1,9 @@
 import { convexTest } from "convex-test";
 import { normalizedImportRowSchema } from "@investment-sync/importers/types";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { QueryCtx } from "./_generated/server";
 import { api, internal } from "./_generated/api";
 import {
-  legacyTables,
   parseJson,
   sourceFileManifestSchema,
 } from "./model/migrationValidators";
@@ -24,6 +24,8 @@ import {
   fixtures,
   beginArguments,
   migrate,
+  loadAndFinalize,
+  publishHouseholds,
 } from "../test/migrationFixtures";
 
 afterEach(() => {
@@ -33,24 +35,78 @@ afterEach(() => {
   vi.unstubAllEnvs();
 });
 
+async function pendingChunk(ctx: QueryCtx) {
+  const batch = (await ctx.db.query("importBatches").collect()).find(
+    (batch) => batch.legacyId === uuid(52),
+  );
+  if (!batch) throw new Error("Missing pending migrated batch");
+  const chunk = await ctx.db
+    .query("importRowChunks")
+    .withIndex("by_batchId_and_attempt_and_index", (q) =>
+      q.eq("batchId", batch._id).eq("attempt", batch.attempt).eq("index", 0),
+    )
+    .unique();
+  if (!chunk) throw new Error("Missing pending normalized chunk");
+  return { batch, chunk };
+}
+
 describe("guarded migration loading", () => {
+  it("rejects a duplicate receipt even when the manifest and receipt counts match", async () => {
+    const t = await migrate();
+    const versionId = await t.run(async (ctx) => {
+      const version = first(await ctx.db.query("portfolioVersions").collect());
+      const receipts = await ctx.db
+        .query("publicationReceipts")
+        .withIndex("by_versionId_and_stage_and_index", (q) =>
+          q.eq("versionId", version._id),
+        )
+        .take(2);
+      const [one, two] = receipts;
+      if (!one || !two) throw new Error("Missing publication receipts");
+
+      await ctx.db.patch("households", version.householdId, {
+        activePortfolioVersionId: undefined,
+        publishingVersionId: version._id,
+      });
+      await ctx.db.patch("portfolioVersions", version._id, {
+        publicationState: "building",
+      });
+      await ctx.db.patch("publicationReceipts", two._id, {
+        stage: one.stage,
+        index: one.index,
+        digest: one.digest,
+        bytes: one.bytes,
+        count: one.count,
+      });
+      return version._id;
+    });
+    await expect(
+      t.mutation(internal.migrationProjectionWorkers.finalize, {
+        runKey,
+        versionId,
+      }),
+    ).rejects.toThrow("receipt mismatch");
+  });
+
+  it("refuses nonpositive chunk counts even if the payload and checksum are intact", async () => {
+    const t = await migrate();
+    await t.run(async (ctx) => {
+      const { chunk } = await pendingChunk(ctx);
+      await ctx.db.patch("importRowChunks", chunk._id, { count: 0 });
+    });
+    const result = await t.action(internal.migrationAudit.audit, { runKey });
+    expect(result.ok).toBe(false);
+    expect(
+      result.findings.some(
+        (finding) => finding.includes(uuid(52)) && finding.includes("count"),
+      ),
+    ).toBe(true);
+  });
+
   it("rejects changed pending normalized rows even when packed checksums and manifests were recomputed", async () => {
     const t = await migrate();
     await t.run(async (ctx) => {
-      const batch = (await ctx.db.query("importBatches").collect()).find(
-        (batch) => batch.legacyId === uuid(52),
-      );
-      if (!batch) throw new Error("Missing pending migrated batch");
-      const chunk = await ctx.db
-        .query("importRowChunks")
-        .withIndex("by_batchId_and_attempt_and_index", (q) =>
-          q
-            .eq("batchId", batch._id)
-            .eq("attempt", batch.attempt)
-            .eq("index", 0),
-        )
-        .unique();
-      if (!chunk) throw new Error("Missing pending normalized chunk");
+      const { batch, chunk } = await pendingChunk(ctx);
       const row = first(parseRows(chunk.rowsJson));
       const changed = parseRows(
         JSON.stringify([{ ...row, currentValue: "778" }]),
@@ -98,20 +154,7 @@ describe("guarded migration loading", () => {
       findings: [],
     });
     const originalRows = await t.run(async (ctx) => {
-      const batch = (await ctx.db.query("importBatches").collect()).find(
-        (batch) => batch.legacyId === uuid(52),
-      );
-      if (!batch) throw new Error("Missing migrated batch");
-      const chunk = await ctx.db
-        .query("importRowChunks")
-        .withIndex("by_batchId_and_attempt_and_index", (q) =>
-          q
-            .eq("batchId", batch._id)
-            .eq("attempt", batch.attempt)
-            .eq("index", 0),
-        )
-        .unique();
-      if (!chunk) throw new Error("Missing normalized chunk");
+      const { batch, chunk } = await pendingChunk(ctx);
       return {
         batchId: batch._id,
         chunkId: chunk._id,
@@ -395,7 +438,6 @@ describe("guarded migration loading", () => {
       const transaction = first(await ctx.db.query("transactions").collect());
       expect(transaction.batchId).toBeUndefined();
       const transactionRow = decodeFact(transaction.factJson).row;
-      expect(transactionRow.kind).toBe("transaction");
       if (transactionRow.kind !== "transaction")
         throw new Error("Wrong fixture transaction kind");
       expect(transactionRow.quantity).toBeUndefined();
@@ -424,23 +466,8 @@ describe("guarded migration loading", () => {
       paginationOpts: { cursor: null, numItems: 200 },
     });
     await t.mutation(internal.migration.begin, beginArguments(tables));
-    for (const table of legacyTables)
-      for (const row of tables[table])
-        await t.mutation(internal.migration.loadRecord, {
-          runKey,
-          legacyTable: table,
-          rowJson: JSON.stringify(row),
-        });
-    for (const batch of tables.import_batches)
-      await t.action(internal.migration.finalizeBatch, {
-        runKey,
-        legacyBatchId: String(batch.id),
-      });
-    for (const household of tables.households)
-      await t.action(internal.migrationPublication.publish, {
-        runKey,
-        legacyHouseholdId: String(household.id),
-      });
+    await loadAndFinalize(t, tables);
+    await publishHouseholds(t, tables);
     expect(
       await t.query(internal.migration.exportPage, {
         runKey,
@@ -648,18 +675,7 @@ describe("guarded migration loading", () => {
     vi.stubEnv("MIGRATION_MODE", "synthetic");
     const t = convexTest(schema, modules);
     await t.mutation(internal.migration.begin, beginArguments(tables));
-    for (const table of legacyTables)
-      for (const row of tables[table])
-        await t.mutation(internal.migration.loadRecord, {
-          runKey,
-          legacyTable: table,
-          rowJson: JSON.stringify(row),
-        });
-    for (const row of tables.import_batches)
-      await t.action(internal.migration.finalizeBatch, {
-        runKey,
-        legacyBatchId: String(row.id),
-      });
+    await loadAndFinalize(t, tables);
     await expect(
       t.mutation(internal.migration.completeRun, { runKey }),
     ).rejects.toThrow("without instruments");

@@ -725,12 +725,9 @@ function storedRow(
   amounts: Record<string, string | null>,
 ) {
   const defined = Object.fromEntries(
-    Object.entries(amounts)
-      .filter(([, value]) => value !== null)
-      .map(([key, value]) => [
-        key,
-        value === null ? undefined : canonicalDecimal(value),
-      ]),
+    Object.entries(amounts).flatMap(([key, value]) =>
+      value === null ? [] : [[key, canonicalDecimal(value)]],
+    ),
   );
   return exactNormalizedImportRowSchema.parse({
     ...adaptLegacyRow(legacy),
