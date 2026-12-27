@@ -1,17 +1,7 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
+import { writeWorkbook as workbookToBuffer } from "./workbook-fixtures";
 import { parseImportFile } from "./index";
-
-function workbookToBuffer(workbook: XLSX.WorkBook): Buffer {
-  const output = XLSX.write(workbook, {
-    type: "buffer",
-    bookType: "xlsx",
-  }) as unknown;
-  if (Buffer.isBuffer(output)) return output;
-  if (output instanceof Uint8Array) return Buffer.from(output);
-  if (output instanceof ArrayBuffer) return Buffer.from(output);
-  return Buffer.from(String(output));
-}
 
 // Builds a minimal Investment Portfolio workbook with just enough sheets
 // (Investment Portfolio + Stock Investments + Mutual Funds) to hit the
@@ -221,6 +211,11 @@ describe("Investment workbook importer", () => {
           row.kind === "holding" && row.instrumentName.includes("Summary"),
       ),
     ).toBe(false);
+    const fundMetadata: unknown = expect.objectContaining({ xirr: 12.5 });
+    const npsMetadata: unknown = expect.objectContaining({
+      sourceSheet: "NPS",
+    });
+
     expect(result.rows).toEqual(
       expect.arrayContaining([
         expect.objectContaining({ kind: "valuation", currentValue: 1100 }),
@@ -234,12 +229,14 @@ describe("Investment workbook importer", () => {
           kind: "holding",
           instrumentName: "Fund A",
           assetClass: "mutual_fund",
+          metadata: fundMetadata,
         }),
         expect.objectContaining({
           kind: "holding",
           instrumentName: "NPS",
           assetClass: "nps",
           provider: "NPS",
+          metadata: npsMetadata,
         }),
         expect.objectContaining({
           kind: "holding",
@@ -249,19 +246,6 @@ describe("Investment workbook importer", () => {
         }),
       ]),
     );
-    const npsRow = result.rows.find(
-      (row) => row.kind === "holding" && row.instrumentName === "NPS",
-    );
-    expect(npsRow?.metadata).toMatchObject({
-      sourceSheet: "NPS",
-    });
-    const fundARow = result.rows.find(
-      (row) => row.kind === "holding" && row.instrumentName === "Fund A",
-    );
-    expect(fundARow).toBeDefined();
-    if (fundARow && fundARow.kind === "holding") {
-      expect(fundARow.metadata).toMatchObject({ xirr: 12.5 });
-    }
     expect(
       result.rows.filter(
         (row) => row.kind === "holding" && row.instrumentName === "USSTOCK",

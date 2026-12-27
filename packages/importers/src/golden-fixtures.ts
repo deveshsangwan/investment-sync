@@ -1,15 +1,11 @@
 import * as XLSX from "xlsx";
-import type { ImportFile, NormalizedImportRow, ParseResult } from "./types";
+import { writeWorkbook as workbookBuffer } from "./workbook-fixtures";
+import type { ImportFile, ParseResult } from "./types";
 
 export interface ParserGoldenFixture {
   name: string;
   file: ImportFile;
-  expected: {
-    sourceType: ParseResult["sourceType"];
-    parserVersion: string;
-    warnings: string[];
-    rows: NormalizedImportRow[];
-  };
+  expected: ParseResult;
 }
 
 export function parserGoldenFixtures(): ParserGoldenFixture[] {
@@ -348,10 +344,4 @@ function vestedWorkbookGolden(): ParserGoldenFixture {
 
 function append(workbook: XLSX.WorkBook, name: string, rows: unknown[][]) {
   XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), name);
-}
-
-function workbookBuffer(workbook: XLSX.WorkBook): Buffer {
-  return Buffer.from(
-    XLSX.write(workbook, { type: "buffer", bookType: "xlsx" }) as Uint8Array,
-  );
 }

@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { writeWorkbook } from "./workbook-fixtures";
 import { z } from "zod";
 import { describe, expect, it } from "vitest";
 import {
@@ -8,16 +9,6 @@ import {
   parseImportFile,
 } from "./index";
 import { vestedWorkbook } from "./vested-fixtures";
-
-function writeWorkbook(workbook: XLSX.WorkBook) {
-  const content: unknown = XLSX.write(workbook, {
-    type: "buffer",
-    bookType: "xlsx",
-  });
-  if (!Buffer.isBuffer(content)) throw new Error("Expected workbook bytes");
-
-  return content;
-}
 
 describe("instrument-free complete Vested snapshots", () => {
   it.each([
