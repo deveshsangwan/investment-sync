@@ -188,7 +188,6 @@ function HoldingFallback({ children }: { children: ReactNode }) {
 function HoldingContent({ data }: { data: NonNullable<HoldingDetail> }) {
   const { formatUnitPrice } = useAmountFormatters();
   const { holding } = data;
-  if (!holding) return null;
 
   const pnlAmount = numberOrUndefined(holding.pnlAmount);
   const canReportSales = !data.npsDetails && !holding.manualPolicyId;
