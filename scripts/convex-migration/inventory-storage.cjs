@@ -11,6 +11,7 @@ const {
   loadExplicitEnvironment,
   parseArguments,
   sourceFingerprint,
+  safeErrorCode,
   writeProtectedJson,
 } = require("./runtime.cjs");
 
@@ -232,6 +233,7 @@ async function loadDatabaseReferences(databaseUrl) {
   const client = postgres(databaseUrl, {
     max: 1,
     prepare: false,
+    ssl: { rejectUnauthorized: true },
     connection: { application_name: "investment-sync-storage-inventory" },
   });
   let transactionStarted = false;
@@ -335,11 +337,4 @@ function range(values) {
 
 function maximum(values) {
   return values.length === 0 ? 0 : Math.max(...values);
-}
-
-function safeErrorCode(error) {
-  const code = error && typeof error === "object" ? error.code : undefined;
-  return typeof code === "string" && /^[A-Z0-9]{2,10}$/.test(code)
-    ? ` (${code})`
-    : "";
 }

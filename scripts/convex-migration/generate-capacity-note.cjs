@@ -58,7 +58,6 @@ function renderNote(
   const candidate = result.candidate;
   const twice = result.twiceLargest;
   const unresolved = result.unresolvedFindings
-    .filter((finding) => finding.count > 0)
     .map((finding) => `\`${finding.check}\` (${finding.count})`)
     .join(", ");
   const dispositions = result.findings.filter(
@@ -115,7 +114,7 @@ Prices: ${postgresInventory.prices.records === 0 ? "no records observed; removal
 
 ${candidateText}
 
-The compressed ceiling uses the largest available parsed Source File (${transport?.compressedBytes ?? "unavailable"} bytes) independently from the persisted-batch profile. The largest persisted batch's Source File is past retention, so a coherent compressed measurement does not exist.
+The compressed ceiling uses the largest available parsed Source File (${transport?.compressedBytes ?? "unavailable"} bytes) independently from the persisted-batch profile. ${profile?.compressedBytes != null ? `The largest persisted batch's Source File measured ${profile.compressedBytes} compressed bytes.` : "No matching compressed measurement was available for the largest persisted batch."}
 
 The current 4 MiB and 25,000-row checks are legacy implementation limits. They do not override these evidence gates.
 
