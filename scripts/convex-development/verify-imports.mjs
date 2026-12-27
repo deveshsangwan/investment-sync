@@ -1,42 +1,18 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
-import { promisify } from "node:util";
-import { readFile } from "node:fs/promises";
+import { createDevelopmentRunner } from "./development-cli.mjs";
 import { setTimeout as delay } from "node:timers/promises";
 import { parserGoldenFixtures } from "../../packages/importers/src/golden-fixtures.ts";
 import { parseExactImportFile } from "../../packages/importers/src/index.ts";
 
-const exec = promisify(execFile);
-const selection = await readFile("packages/backend/.env.local", "utf8");
-const deployment = selection.match(/^CONVEX_DEPLOYMENT=dev:([a-z0-9-]+)/m)?.[1];
-if (!deployment)
-  throw new Error("Explicit personal development deployment required");
+const { deployment, run } = await createDevelopmentRunner({
+  maxBuffer: 4 * 1024 * 1024,
+  identity: {
+    subject: `user_fake_import_smoke_${Date.now()}`,
+    issuer: "https://fake-development.example",
+    email: "fake-import-smoke@example.invalid",
+  },
+});
 console.log(`target: dev (${deployment}); generated import fixtures only`);
-const identity = {
-  subject: `user_fake_import_smoke_${Date.now()}`,
-  issuer: "https://fake-development.example",
-  email: "fake-import-smoke@example.invalid",
-};
-
-async function run(name, args, authenticated = true) {
-  const { stdout } = await exec(
-    "pnpm",
-    [
-      "--filter",
-      "@investment-sync/backend",
-      "exec",
-      "convex",
-      "run",
-      name,
-      JSON.stringify(args),
-      "--deployment",
-      deployment,
-      ...(authenticated ? ["--identity", JSON.stringify(identity)] : []),
-    ],
-    { maxBuffer: 4 * 1024 * 1024 },
-  );
-  return JSON.parse(stdout);
-}
 
 await assert.rejects(
   run(
@@ -113,11 +89,7 @@ for (const { name, file } of selected) {
   assert.deepEqual(batch.warnings, expected.warnings);
   assert.deepEqual(
     JSON.parse(batch.previewRowsJson),
-    JSON.parse(
-      JSON.stringify(
-        expected.rows.slice(0, JSON.parse(batch.previewRowsJson).length),
-      ),
-    ),
+    JSON.parse(JSON.stringify(expected.rows.slice(0, 3))),
   );
   assert.equal(batch.fileAvailable, true);
   const receipt = {
