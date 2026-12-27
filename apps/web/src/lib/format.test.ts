@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
   formatCount,
+  formatCurrency,
+  labelize,
   formatFileSize,
   formatPercent,
   formatQuantity,
@@ -10,6 +12,17 @@ import {
 } from "./format";
 
 describe("portfolio formatting", () => {
+  it("keeps whole-dollar rounding and rupee grouping", () => {
+    expect(formatCurrency(123456.78, "USD")).toBe("$123,457");
+    expect(formatCurrency(123456.78)).toBe("₹1,23,457");
+  });
+
+  it("renders free-form provider names as text even when they name object properties", () => {
+    expect(labelize("__proto__").trim()).toBe("Proto");
+    expect(labelize("constructor")).toBe("Constructor");
+    expect(labelize("us_stock")).toBe("US stocks");
+  });
+
   it("formats financial precision without source-data noise", () => {
     expect(formatPercent(48.81)).toBe("48.81%");
     expect(formatQuantity("1233.9500000000")).toBe("1,233.95");
