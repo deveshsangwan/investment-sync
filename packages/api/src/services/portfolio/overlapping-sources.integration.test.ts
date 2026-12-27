@@ -7,10 +7,10 @@ import {
   contextFor,
   createBatch,
   createFixture,
-  holdingRow,
+  usHolding,
   requireTestDatabaseUrlInCi,
   resetDatabase,
-  testDatabase,
+  suiteDatabase,
   testDatabaseUrl,
 } from "../import-test-support";
 
@@ -19,13 +19,7 @@ requireTestDatabaseUrlInCi();
 const describeDb = testDatabaseUrl ? describe : describe.skip;
 
 describeDb("overlapping workbook and Vested holdings", () => {
-  const db = testDatabase();
-
-  function database() {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-
-    return db;
-  }
+  const database = suiteDatabase();
 
   beforeEach(async () => {
     await resetDatabase(database());
@@ -37,20 +31,6 @@ describeDb("overlapping workbook and Vested holdings", () => {
       fetchedAt: new Date(),
     });
   });
-
-  function usHolding(symbol: string, date: string, isWorkbook = false) {
-    return {
-      ...holdingRow({ symbol, instrumentName: symbol, sourceDate: date }),
-      sourceType: isWorkbook
-        ? "investment_portfolio_xlsx"
-        : "vested_drivewealth_xlsx",
-      accountName: "US Stocks",
-      provider: isWorkbook ? "Manual Workbook" : "Vested / DriveWealth",
-      assetClass: "us_stock",
-      currency: "USD",
-      metadata: isWorkbook ? { sourceSheet: "US stocks" } : {},
-    };
-  }
 
   async function seedExit(extraWorkbookRows: Record<string, unknown>[] = []) {
     const db = database();
@@ -87,7 +67,6 @@ describeDb("overlapping workbook and Vested holdings", () => {
         snapshotDate: "2026-09-05",
       },
     ]);
-    expect(positions.exited).toHaveLength(1);
 
     const overview = await caller.portfolio.overview();
     const detail = await caller.portfolio.assetClassDetail({
@@ -182,7 +161,6 @@ describeDb("overlapping workbook and Vested holdings", () => {
           currentValue: "250.0000",
         },
       ]);
-      expect(positions.current).toHaveLength(1);
       expect(positions.exited.map((row) => row.symbol)).toEqual(["BBAI"]);
     },
   );

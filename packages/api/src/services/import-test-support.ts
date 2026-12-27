@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { vi } from "vitest";
+import { commitImport, runImportEffect } from "./import-service";
+import { expect, vi } from "vitest";
 import {
   createDatabase,
   households,
@@ -9,7 +10,14 @@ import {
   users,
   type Database,
 } from "@investment-sync/db";
-import type { ImportSourceType } from "@investment-sync/importers";
+import * as schema from "@investment-sync/db";
+import { drizzle } from "drizzle-orm/postgres-js";
+import postgres from "postgres";
+import { vestedWorkbook } from "../../../importers/src/vested-fixtures";
+import {
+  parseImportFile,
+  type ImportSourceType,
+} from "@investment-sync/importers";
 import { sql } from "drizzle-orm";
 import { createApiContext, type ApiContext } from "../context";
 import type { MembershipContext } from "./membership";
@@ -299,10 +307,6 @@ export function fakeSupabase(
         getBucket,
         createBucket,
         from: vi.fn().mockReturnValue({
-          createSignedUploadUrl: vi.fn().mockResolvedValue({
-            error: null,
-            data: { token: "token", signedUrl: "https://example.com" },
-          }),
           upload,
           remove,
         }),
@@ -346,4 +350,126 @@ export function dbWith(
         : value;
     },
   });
+}
+
+export function suiteDatabase() {
+  let db: Database | undefined;
+
+  return () => {
+    if (!testDatabaseUrl) throw new Error("TEST_DATABASE_URL is required");
+    return (db ??= createDatabase(testDatabaseUrl));
+  };
+}
+
+export async function raceCommits(
+  fixture: ImportFixture,
+  secondBatchId: string,
+  firstBatchId = fixture.batchId,
+) {
+  if (!testDatabaseUrl) throw new Error("TEST_DATABASE_URL is required");
+
+  const firstClient = postgres(testDatabaseUrl, { max: 1 });
+  const secondClient = postgres(testDatabaseUrl, { max: 1 });
+  const lockClient = postgres(testDatabaseUrl, { max: 1 });
+
+  try {
+    const [firstConnection] = await firstClient<
+      { pid: number }[]
+    >`select pg_backend_pid() as pid`;
+    const [secondConnection] = await secondClient<
+      { pid: number }[]
+    >`select pg_backend_pid() as pid`;
+    if (!firstConnection || !secondConnection)
+      throw new Error("Missing test connections");
+
+    expect(firstConnection.pid).not.toBe(secondConnection.pid);
+    const firstCtx = contextFor(drizzle(firstClient, { schema }), fixture);
+    const secondCtx = contextFor(drizzle(secondClient, { schema }), fixture);
+
+    // Hold the production commit lock until both real transactions are waiting.
+    // A shared max:1 pool would serialize requests before they reached Postgres.
+    await lockClient`select pg_advisory_lock(hashtext('investment-sync-import-commit'))`;
+    const commits = Promise.allSettled([
+      runImportEffect(commitImport(firstCtx, fixture.membership, firstBatchId)),
+      runImportEffect(
+        commitImport(secondCtx, fixture.membership, secondBatchId),
+      ),
+    ]);
+    try {
+      await vi.waitFor(
+        async () => {
+          const waiting = await lockClient`
+            select pid from pg_locks
+            where locktype = 'advisory' and not granted
+              and pid in (${firstConnection.pid}, ${secondConnection.pid})
+          `;
+          expect(waiting).toHaveLength(2);
+        },
+        { timeout: 5000, interval: 20 },
+      );
+    } finally {
+      await lockClient`select pg_advisory_unlock(hashtext('investment-sync-import-commit'))`;
+      await commits;
+    }
+
+    return commits;
+  } finally {
+    await Promise.all([
+      firstClient.end(),
+      secondClient.end(),
+      lockClient.end(),
+    ]);
+  }
+}
+
+export function usHolding(
+  symbol: string,
+  sourceDate: string,
+  isWorkbook = false,
+) {
+  return {
+    ...holdingRow({ symbol, instrumentName: symbol, sourceDate }),
+    sourceType: isWorkbook
+      ? "investment_portfolio_xlsx"
+      : "vested_drivewealth_xlsx",
+    accountName: "US Stocks",
+    provider: isWorkbook ? "Manual Workbook" : "Vested / DriveWealth",
+    assetClass: "us_stock",
+    currency: "USD",
+    metadata: isWorkbook ? { sourceSheet: "US stocks" } : {},
+  };
+}
+
+export function declaration(sourceDate: string, accountName = "US Stocks") {
+  return {
+    kind: "source_snapshot",
+    sourceType: "vested_drivewealth_xlsx",
+    sourceDate,
+    accountName,
+    provider: "Vested / DriveWealth",
+    assetClass: "us_stock",
+    currency: "USD",
+    sourceGroup: "",
+    completeness: "complete",
+    metadata: {},
+  };
+}
+
+export function liquidation(withSales: boolean) {
+  const parsed = parseImportFile(
+    vestedWorkbook({
+      holdings: [],
+      ...(withSales
+        ? {
+            sales: [["FAKE", "2025-02-01", "2024-01-01", 10, 150, 100, 50]],
+          }
+        : {}),
+    }),
+  );
+  const rows = parsed.rows.map((row) =>
+    row.kind === "source_snapshot"
+      ? { ...row, sourceDate: "2025-02-01" }
+      : { ...row },
+  );
+  return { rows, sourceType: parsed.sourceType };
 }
