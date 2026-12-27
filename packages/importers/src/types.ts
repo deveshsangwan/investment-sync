@@ -2,27 +2,9 @@ import { z } from "zod";
 import { canonicalDecimalSchema } from "./numeric";
 import { isValidCalendarDateParts } from "./calendar";
 
-export type ImportSourceType =
-  | "investment_portfolio_xlsx"
-  | "nps_csv"
-  | "tickertape_stock_csv"
-  | "tickertape_mutual_fund_csv"
-  | "vested_drivewealth_xlsx"
-  | "manual_snapshot"
-  | "cas_pdf"
-  | "unknown";
-
-export type AssetClass =
-  | "indian_stock"
-  | "mutual_fund"
-  | "us_stock"
-  | "nps"
-  | "ulip"
-  | "crypto"
-  | "cash"
-  | "other";
-
-export type Currency = "INR" | "USD" | "BTC" | "ETH" | "OTHER";
+export type ImportSourceType = z.infer<typeof importSourceTypeSchema>;
+export type AssetClass = z.infer<typeof assetClassSchema>;
+export type Currency = z.infer<typeof currencySchema>;
 
 export interface ImportFile {
   fileName: string;
@@ -36,76 +18,28 @@ export interface DetectionResult {
   reason: string;
 }
 
-export interface NormalizedHoldingRow {
+export interface NormalizedHoldingRow extends z.infer<
+  typeof normalizedHoldingRowSchema
+> {
   kind: "holding";
-  sourceType: ImportSourceType;
-  sourceDate?: string;
-  accountName: string;
-  provider: string;
-  instrumentName: string;
-  policyId?: string;
-  symbol?: string;
-  isin?: string;
-  assetClass: AssetClass;
-  currency: Currency;
-  quantity?: number;
-  investedAmount: number;
-  currentValue: number;
-  pnlAmount?: number;
-  pnlPercent?: number;
-  metadata: Record<string, unknown>;
 }
 
-export interface NormalizedTransactionRow {
+export interface NormalizedTransactionRow extends z.infer<
+  typeof normalizedTransactionRowSchema
+> {
   kind: "transaction";
-  sourceType: ImportSourceType;
-  accountName: string;
-  provider: string;
-  instrumentName: string;
-  policyId?: string;
-  symbol?: string;
-  assetClass: AssetClass;
-  currency: Currency;
-  tradeDate: string;
-  type:
-    | "buy"
-    | "sell"
-    | "dividend"
-    | "fee"
-    | "transfer"
-    | "contribution"
-    | "redemption";
-  quantity?: number;
-  price?: number;
-  amount: number;
-  metadata: Record<string, unknown> & {
-    realizedSale?: RealizedSale;
-    realizedSaleIdentity?: string;
-  };
 }
 
-export interface NormalizedValuationRow {
+export interface NormalizedValuationRow extends z.infer<
+  typeof normalizedValuationRowSchema
+> {
   kind: "valuation";
-  sourceType: ImportSourceType;
-  valuationDate: string;
-  investedAmount: number;
-  currentValue: number;
-  pnlAmount?: number;
-  currency: Currency;
-  metadata: Record<string, unknown>;
 }
 
-export interface NormalizedSourceSnapshotRow {
+export interface NormalizedSourceSnapshotRow extends z.infer<
+  typeof normalizedSourceSnapshotRowSchema
+> {
   kind: "source_snapshot";
-  sourceType: ImportSourceType;
-  sourceDate?: string;
-  accountName: string;
-  provider: string;
-  assetClass: AssetClass;
-  currency: Currency;
-  sourceGroup: string;
-  completeness: "complete";
-  metadata: Record<string, unknown>;
 }
 
 export type NormalizedImportRow =
@@ -195,7 +129,7 @@ export const normalizedHoldingRowSchema = z.object({
   pnlAmount: z.number().finite().optional(),
   pnlPercent: z.number().finite().optional(),
   metadata: metadataSchema,
-}) satisfies z.ZodType<NormalizedHoldingRow>;
+});
 
 export const normalizedTransactionRowSchema = z.object({
   kind: z.literal("transaction"),
@@ -223,12 +157,10 @@ export const normalizedTransactionRowSchema = z.object({
   metadata: z
     .object({
       realizedSaleIdentity: z.string().optional(),
-      realizedSale: realizedSaleSchema
-        .extend({ acquisitionDate: isoDateSchema.optional() })
-        .optional(),
+      realizedSale: realizedSaleSchema.optional(),
     })
     .catchall(z.unknown()),
-}) satisfies z.ZodType<NormalizedTransactionRow>;
+});
 
 export const normalizedValuationRowSchema = z.object({
   kind: z.literal("valuation"),
@@ -239,7 +171,7 @@ export const normalizedValuationRowSchema = z.object({
   pnlAmount: z.number().finite().optional(),
   currency: currencySchema,
   metadata: metadataSchema,
-}) satisfies z.ZodType<NormalizedValuationRow>;
+});
 
 export const normalizedSourceSnapshotRowSchema = z.object({
   kind: z.literal("source_snapshot"),
@@ -252,7 +184,7 @@ export const normalizedSourceSnapshotRowSchema = z.object({
   sourceGroup: z.string(),
   completeness: z.literal("complete"),
   metadata: metadataSchema,
-}) satisfies z.ZodType<NormalizedSourceSnapshotRow>;
+});
 
 export const normalizedImportRowSchema = z.discriminatedUnion("kind", [
   normalizedHoldingRowSchema,
