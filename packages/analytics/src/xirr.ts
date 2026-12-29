@@ -4,28 +4,55 @@ export interface CashFlow {
 }
 
 export function xirr(cashFlows: CashFlow[], guess = 0.1): number | undefined {
-  // Flows at the same instant share a discount factor. If they cancel at
-  // every date, every trial rate has zero NPV and none is meaningful.
-  const byTime = new Map<number, number>();
+  // Group before discounting. Compensated summation limits accumulated rounding
+  // error, but even 0.1 + 0.2 - 0.3 has a residual in the input doubles.
+  const byTime = new Map<
+    number,
+    { sum: number; correction: number; gross: number }
+  >();
   for (const { date, amount } of cashFlows) {
     const time = date.getTime();
-    byTime.set(time, (byTime.get(time) ?? 0) + amount);
+    if (!Number.isFinite(time) || !Number.isFinite(amount)) return undefined;
+
+    const group = byTime.get(time) ?? { sum: 0, correction: 0, gross: 0 };
+    const next = group.sum + amount;
+    group.correction +=
+      Math.abs(group.sum) >= Math.abs(amount)
+        ? group.sum - next + amount
+        : amount - next + group.sum;
+    group.sum = next;
+    group.gross += Math.abs(amount);
+    byTime.set(time, group);
   }
 
-  const amounts = [...byTime.values()];
+  const net: CashFlow[] = [];
+  let scale = 0;
+  for (const [time, group] of byTime) {
+    const amount = group.sum + group.correction;
+    if (!Number.isFinite(amount) || !Number.isFinite(group.gross))
+      return undefined;
+    if (Math.abs(amount) <= Number.EPSILON * group.gross) continue;
+
+    net.push({ date: new Date(time), amount });
+    scale = Math.max(scale, Math.abs(amount));
+  }
+
   if (
-    !amounts.some((value) => value > 0) ||
-    !amounts.some((value) => value < 0)
+    !net.some((flow) => flow.amount > 0) ||
+    !net.some((flow) => flow.amount < 0)
   )
     return undefined;
 
+  // Keep the solver's absolute tolerances independent of the currency unit.
+  for (const flow of net) flow.amount /= scale;
+
   const guesses = uniqueNumbers([guess, 0.1, 0, 0.25, 0.5, 1, -0.25, -0.5]);
   for (const initialGuess of guesses) {
-    const solved = newtonXirr(cashFlows, initialGuess);
+    const solved = newtonXirr(net, initialGuess);
     if (solved !== undefined) return solved;
   }
 
-  return bracketedXirr(cashFlows);
+  return bracketedXirr(net);
 }
 
 function newtonXirr(

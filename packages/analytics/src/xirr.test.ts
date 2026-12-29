@@ -28,6 +28,27 @@ describe("xirr", () => {
     ).toBeUndefined();
   });
 
+  it("rejects fractional cancellations across multiple dates", () => {
+    const flows = [0.1, 0.2, -0.3].flatMap((amount) => [
+      { date: new Date("2025-01-01"), amount },
+      { date: new Date("2026-01-01"), amount: -amount },
+    ]);
+    expect(xirr(flows)).toBeUndefined();
+    expect(xirr(flows.reverse())).toBeUndefined();
+  });
+
+  it.each([1e-12, 1, 1e9])(
+    "preserves a genuine 10 percent return at scale %s",
+    (scale) => {
+      expect(
+        xirr([
+          { date: new Date("2025-01-01"), amount: -scale },
+          { date: new Date("2026-01-01"), amount: 1.1 * scale },
+        ]),
+      ).toBeCloseTo(0.1, 7);
+    },
+  );
+
   it("keeps a genuine zero return when money was invested for a year", () => {
     expect(
       xirr([
