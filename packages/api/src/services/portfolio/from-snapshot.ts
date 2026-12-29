@@ -69,15 +69,10 @@ export function buildPortfolioPerformanceFromSnapshot(
   latestHoldings: CurrentHoldingRow[],
   valuations: PortfolioValuationRow[],
   cashFlows: CashFlowRow[],
-  usdInrRate?: number,
-  sourceSnapshotDate: string | null = null,
+  usdInrRate: number | undefined,
+  selectedDate: string | null,
 ) {
-  const selectedDate =
-    [latestHoldings[0]?.snapshotDate, sourceSnapshotDate]
-      .filter((date): date is string => Boolean(date))
-      .sort()
-      .at(-1) ?? null;
-  const asOfDate = parseDate(selectedDate ?? undefined) ?? new Date();
+  const asOfDate = parseDate(selectedDate) ?? new Date();
   const performanceHoldings = latestHoldings.map((holding) => ({
     assetClass: holding.assetClass,
     investedAmount: convertToInr(
@@ -95,13 +90,12 @@ export function buildPortfolioPerformanceFromSnapshot(
   const performance = summarizePerformance({
     holdings: performanceHoldings,
     cashFlows: cashFlows.map((flow) => ({
-      date: parseDate(flow.tradeDate) ?? new Date(flow.tradeDate),
+      date: new Date(flow.tradeDate),
       amount: convertToInr(Number(flow.amount), flow.currency, usdInrRate),
       type: flow.type,
     })),
     valuations: valuations.map((valuation) => ({
-      date:
-        parseDate(valuation.valuationDate) ?? new Date(valuation.valuationDate),
+      date: new Date(valuation.valuationDate),
       investedAmount: convertToInr(
         Number(valuation.investedAmount),
         valuation.currency,

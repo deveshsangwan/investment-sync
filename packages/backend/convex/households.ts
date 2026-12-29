@@ -2,7 +2,7 @@ import { ConvexError, v } from "convex/values";
 import { z } from "zod";
 import { internalMutation, mutation, query } from "./_generated/server";
 import type { Id } from "./_generated/dataModel";
-import type { MutationCtx } from "./_generated/server";
+import type { MutationCtx, QueryCtx } from "./_generated/server";
 import { requireCurrentMembership, requireOwner } from "./model/auth";
 import { requireApplicationWritesEnabled } from "./model/migrationFreeze";
 import { digest } from "./model/importLimits";
@@ -43,13 +43,7 @@ export const list = query({
     }),
   ),
   handler: async (ctx) => {
-    const { user, household } = await requireCurrentMembership(ctx);
-    const memberships = await ctx.db
-      .query("householdMembers")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
-      .take(33);
-    if (memberships.length > 32)
-      throw new ConvexError("Household membership capacity exceeded");
+    const { memberships, household } = await requireCurrentMembership(ctx);
 
     return Promise.all(
       memberships.map(async (entry) => {
@@ -124,6 +118,15 @@ export const members = query({
   },
 });
 
+function readPendingInvites(ctx: QueryCtx, householdId: Id<"households">) {
+  return ctx.db
+    .query("householdInvites")
+    .withIndex("by_householdId_and_status", (q) =>
+      q.eq("householdId", householdId).eq("status", "pending"),
+    )
+    .take(65);
+}
+
 export const pendingInvites = query({
   args: { now: v.number() },
   returns: v.array(
@@ -135,12 +138,7 @@ export const pendingInvites = query({
   ),
   handler: async (ctx, args) => {
     const { household } = await requireOwner(ctx);
-    const invites = await ctx.db
-      .query("householdInvites")
-      .withIndex("by_householdId_and_status", (q) =>
-        q.eq("householdId", household._id).eq("status", "pending"),
-      )
-      .take(65);
+    const invites = await readPendingInvites(ctx, household._id);
     // This clock controls display only; redemption enforces server-time expiry.
     const activeInvites = invites.filter(
       (invite) => invite.expiresAt > args.now,
@@ -158,7 +156,7 @@ export const pendingInvites = query({
 
 export const issueInvite = internalMutation({
   args: { email: v.string(), tokenHash: v.string() },
-  returns: v.null(),
+  returns: v.id("householdInvites"),
   handler: async (ctx, args) => {
     requireApplicationWritesEnabled();
     const { user, household } = await requireOwner(ctx);
@@ -169,12 +167,7 @@ export const issueInvite = internalMutation({
       .email()
       .max(254)
       .parse(args.email);
-    const pending = await ctx.db
-      .query("householdInvites")
-      .withIndex("by_householdId_and_status", (q) =>
-        q.eq("householdId", household._id).eq("status", "pending"),
-      )
-      .take(65);
+    const pending = await readPendingInvites(ctx, household._id);
     // Reissuing invalidates older links for the same address, including expired ones.
     for (const invite of pending) {
       if (invite.email === email || invite.expiresAt <= Date.now())
@@ -189,7 +182,7 @@ export const issueInvite = internalMutation({
     )
       throw new ConvexError("Invitation capacity exceeded");
 
-    await ctx.db.insert("householdInvites", {
+    const inviteId = await ctx.db.insert("householdInvites", {
       householdId: household._id,
       email,
       tokenHash: args.tokenHash,
@@ -198,7 +191,8 @@ export const issueInvite = internalMutation({
       createdBy: user._id,
     });
     await audit(ctx, household._id, user._id, "invite.created", email);
-    return null;
+
+    return inviteId;
   },
 });
 
@@ -225,7 +219,7 @@ export const acceptInvite = mutation({
   returns: v.null(),
   handler: async (ctx, args) => {
     requireApplicationWritesEnabled();
-    const { identity, user } = await requireCurrentMembership(ctx);
+    const { identity, user, memberships } = await requireCurrentMembership(ctx);
     if (!/^[a-f0-9]{64}$/.test(args.token)) throw invalidInvite();
 
     if (!identity.email || identity.emailVerified === undefined)
@@ -250,10 +244,6 @@ export const acceptInvite = mutation({
 
     const household = await ctx.db.get("households", invite.householdId);
     if (!household) throw invalidInvite();
-    const memberships = await ctx.db
-      .query("householdMembers")
-      .withIndex("by_user", (q) => q.eq("userId", user._id))
-      .take(33);
     const members = await ctx.db
       .query("householdMembers")
       .withIndex("by_household_user", (q) => q.eq("householdId", household._id))
@@ -312,12 +302,7 @@ export const removeMember = mutation({
       });
     }
 
-    const pendingInvites = await ctx.db
-      .query("householdInvites")
-      .withIndex("by_householdId_and_status", (q) =>
-        q.eq("householdId", household._id).eq("status", "pending"),
-      )
-      .take(65);
+    const pendingInvites = await readPendingInvites(ctx, household._id);
     for (const invite of pendingInvites) {
       if (invite.email === removedUser.email?.trim().toLowerCase())
         await ctx.db.patch("householdInvites", invite._id, {
@@ -363,12 +348,7 @@ export const transferOwnership = mutation({
       ownerUserId: nextOwner.userId,
     });
     // Outstanding invitations were authorized by the previous owner.
-    const pending = await ctx.db
-      .query("householdInvites")
-      .withIndex("by_householdId_and_status", (q) =>
-        q.eq("householdId", household._id).eq("status", "pending"),
-      )
-      .take(65);
+    const pending = await readPendingInvites(ctx, household._id);
     for (const invite of pending)
       await ctx.db.patch("householdInvites", invite._id, { status: "revoked" });
     await audit(

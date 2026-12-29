@@ -7,7 +7,7 @@ import {
   createHousehold,
   requireTestDatabaseUrlInCi,
   resetDatabase,
-  testDatabase,
+  suiteDatabase,
   testDatabaseUrl,
 } from "../services/import-test-support";
 
@@ -16,13 +16,7 @@ requireTestDatabaseUrlInCi();
 const describeDb = testDatabaseUrl ? describe : describe.skip;
 
 describeDb("auth.me household membership", () => {
-  const database = testDatabase();
-
-  function getDatabase() {
-    if (!database) throw new Error("TEST_DATABASE_URL is required");
-
-    return database;
-  }
+  const getDatabase = suiteDatabase();
 
   beforeEach(async () => {
     await resetDatabase(getDatabase());

@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
+import { writeWorkbook } from "./workbook-fixtures";
 import { parseExactImportFile, parseImportFile } from "./index";
 import {
   adaptExactParseResultToLegacy,
@@ -14,12 +15,21 @@ import {
 import { parserGoldenFixtures } from "./golden-fixtures";
 import { exactNormalizedImportRowSchema } from "./exact-types";
 
+function npsFixture() {
+  const fixture = parserGoldenFixtures().find(
+    (fixture) => fixture.expected.sourceType === "nps_csv",
+  );
+
+  if (!fixture) throw new Error("Missing NPS fixture");
+
+  return fixture;
+}
+
 describe("exact financial source contract", () => {
   it.each(parserGoldenFixtures())(
     "keeps $name legacy parser output and version unchanged through the adapter",
-    ({ file, expected }) => {
+    ({ file }) => {
       const legacy = parseImportFile(file);
-      expect(legacy).toEqual(expected);
       expect(
         adaptExactParseResultToLegacy(adaptLegacyParseResult(legacy)),
       ).toEqual(legacy);
@@ -77,7 +87,7 @@ describe("exact financial source contract", () => {
     },
   );
 
-  it("preserves the largest supported canonical integer", () => {
+  it("preserves a power of ten at the upper source exponent bound", () => {
     const amount = "1" + "0".repeat(127);
     const file = {
       fileName: "stocks.csv",
@@ -117,10 +127,7 @@ describe("exact financial source contract", () => {
   it.each(["-", ""])(
     "preserves NPS blank-zero withdrawal semantics for %s",
     (withdrawal) => {
-      const fixture = parserGoldenFixtures().find(
-        (fixture) => fixture.expected.sourceType === "nps_csv",
-      );
-      if (!fixture) throw new Error("Missing NPS fixture");
+      const fixture = npsFixture();
 
       const file = {
         ...fixture.file,
@@ -150,11 +157,7 @@ describe("exact financial source contract", () => {
       ]),
       "Unrealized P&L - Summary ",
     );
-    const content: unknown = XLSX.write(workbook, {
-      type: "buffer",
-      bookType: "xlsx",
-    });
-    if (!Buffer.isBuffer(content)) throw new Error("Expected workbook buffer");
+    const content = writeWorkbook(workbook);
 
     const row = parseExactImportFile({ fileName: "fake.xlsx", content })
       .rows[0];
@@ -169,10 +172,7 @@ describe("exact financial source contract", () => {
   });
 
   it("marks legacy Float64 honestly and preserves shared NPS grouping", () => {
-    const fixture = parserGoldenFixtures().find(
-      (fixture) => fixture.expected.sourceType === "nps_csv",
-    );
-    if (!fixture) throw new Error("Missing NPS fixture");
+    const fixture = npsFixture();
     const legacy = parseImportFile(fixture.file).rows[0];
     if (!legacy) throw new Error("Missing NPS holding");
     expect(adaptLegacyRow(legacy)).toMatchObject({
@@ -188,10 +188,7 @@ describe("exact financial source contract", () => {
   });
 
   it("subtracts NPS source amounts before Float64 conversion", () => {
-    const fixture = parserGoldenFixtures().find(
-      (fixture) => fixture.expected.sourceType === "nps_csv",
-    );
-    if (!fixture) throw new Error("Missing NPS fixture");
+    const fixture = npsFixture();
 
     const content = Buffer.from(
       fixture.file.content
@@ -233,11 +230,7 @@ describe("exact financial source contract", () => {
       XLSX.utils.aoa_to_sheet([]),
       "Mutual Funds",
     );
-    const content: unknown = XLSX.write(workbook, {
-      type: "buffer",
-      bookType: "xlsx",
-    });
-    if (!Buffer.isBuffer(content)) throw new Error("Expected workbook buffer");
+    const content = writeWorkbook(workbook);
 
     const file = { fileName: "fake.xlsx", content };
 

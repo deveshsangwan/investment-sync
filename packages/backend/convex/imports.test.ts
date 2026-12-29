@@ -1,3 +1,4 @@
+import { accountKey } from "@investment-sync/portfolio-domain";
 import { convexTest } from "convex-test";
 import { parserGoldenFixtures } from "../../importers/src/golden-fixtures";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -7,6 +8,7 @@ import {
   digest,
   importLimits,
   parseRows,
+  storageChecksumToHex,
   utf8Bytes,
 } from "./model/importLimits";
 import { expireSourceFile } from "./model/importRetention";
@@ -155,6 +157,94 @@ afterEach(() => {
 });
 
 describe("import lifecycle", () => {
+  it("schedules parsing for both attachment and retry", async () => {
+    const { t, owner, batchId } = await stage();
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(await owner.query(api.imports.get, { batchId })).toMatchObject({
+      status: "failed",
+    });
+
+    await owner.mutation(api.imports.retryParse, { batchId });
+    await t.finishAllScheduledFunctions(vi.runAllTimers);
+    expect(
+      await t.run((ctx) => ctx.db.get("importBatches", batchId)),
+    ).toMatchObject({ status: "failed", attempt: 2 });
+  });
+
+  it("decodes a storage SHA-256 digest and rejects malformed lengths, alphabet and padding", () => {
+    const checksum = Buffer.from(digest("test"), "hex").toString("base64");
+    expect(storageChecksumToHex(checksum)).toBe(digest("test"));
+
+    for (const invalid of [
+      checksum.slice(1),
+      "A" + checksum,
+      "!" + checksum.slice(1),
+      checksum.slice(0, -1) + "A",
+    ]) {
+      expect(() => storageChecksumToHex(invalid)).toThrow(
+        "Invalid storage SHA-256 checksum",
+      );
+    }
+  });
+
+  it("counts normalized accounts once and distinguishes providers at the import limit", async () => {
+    const rows = Array.from({ length: 64 }, (_, i) => ({
+      ...row,
+      accountName: `Account ${i}`,
+    }));
+    const alias = {
+      ...row,
+      provider: " TEST PROVIDER ",
+      accountName: " account 0 ",
+    };
+    const accepted = await stage();
+    await finishRows(accepted, parseRows(JSON.stringify([...rows, alias])));
+    expect(
+      await accepted.owner.query(api.imports.get, {
+        batchId: accepted.batchId,
+      }),
+    ).toMatchObject({ status: "parsed" });
+
+    const rejected = await stage();
+    await expect(
+      finishRows(
+        rejected,
+        parseRows(
+          JSON.stringify([...rows, { ...alias, provider: "Other provider" }]),
+        ),
+      ),
+    ).rejects.toThrow("Import exceeds 64 accounts");
+  });
+
+  it("uses the same archived account name in review and account listing without a published portfolio", async () => {
+    const state = await stage();
+    await store(state);
+    await finish(state);
+    const { householdId } = await state.owner.query(api.users.current);
+    await state.t.run((ctx) =>
+      ctx.db.insert("accounts", {
+        householdId,
+        key: accountKey(row),
+        provider: row.provider,
+        name: row.accountName,
+        accountType: "test",
+        currency: "INR",
+        displayName: "Archived portfolio",
+        isArchived: true,
+      }),
+    );
+
+    expect(await state.owner.query(api.accounts.list)).toEqual([]);
+    expect(await state.owner.query(api.accounts.listAll)).toMatchObject([
+      { name: "Archived portfolio", isArchived: true },
+    ]);
+    expect(
+      await state.owner.query(api.imports.review, { batchId: state.batchId }),
+    ).toMatchObject({
+      changes: [{ account: "Archived portfolio", archived: true }],
+    });
+  });
+
   it("rejects an oversized parsed file before writing any staging chunks", async () => {
     const state = await setup();
     const fixture = parserGoldenFixtures()[0];
@@ -746,6 +836,10 @@ describe("import lifecycle", () => {
     await state.t.run(async (ctx) => {
       const batch = await ctx.db.get("importBatches", state.batchId);
       if (!batch) throw new Error("Missing test batch");
+      await ctx.db.patch("importBatches", batch._id, {
+        parserVersion: "previous-attempt",
+        contentHash: "old-checksum",
+      });
       await ctx.db.insert("importDedupeKeys", {
         householdId: batch.householdId,
         key: `${state.contentHash}:test1`,

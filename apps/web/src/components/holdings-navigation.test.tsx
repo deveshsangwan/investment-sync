@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render, screen } from "@testing-library/react";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import {
   HoldingsNavigationProvider,
   useHoldingsNavigation,
@@ -82,10 +82,13 @@ function visit(...pathnames: string[]) {
   return backLink();
 }
 
-beforeEach(() => {
-  route.pathname = "/";
-});
 afterEach(cleanup);
+
+it("forgets the previous visit when a new app opens on a direct link", () => {
+  expect(visit("/dashboard", holding)).toEqual(["Overview", "/dashboard"]);
+  cleanup();
+  expect(visit(holding)).toEqual(["Holdings", "/holdings"]);
+});
 
 it("returns to the page that opened the holding", () => {
   expect(visit("/dashboard", holding)).toEqual(["Overview", "/dashboard"]);

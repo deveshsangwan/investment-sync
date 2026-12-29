@@ -11,15 +11,8 @@ import {
   WalletCards,
 } from "lucide-react";
 import { labelize } from "@/lib/format";
-import { cn } from "@/lib/utils";
 
-export function AssetIcon({
-  assetClass,
-  className,
-}: {
-  assetClass: string;
-  className?: string;
-}) {
+export function AssetIcon({ assetClass }: { assetClass: string }) {
   const Icon =
     assetClass === "mutual_fund"
       ? Sprout
@@ -37,35 +30,30 @@ export function AssetIcon({
                   ? BarChart3
                   : BriefcaseBusiness;
 
-  return <Icon className={cn("size-5", className)} aria-hidden="true" />;
+  return <Icon className="size-5" aria-hidden="true" />;
 }
 
 export function InstrumentIdentity({
   name,
   symbol,
   assetClass,
-  secondary,
   isin,
   exchange,
   illustrative,
 }: InstrumentLogoInput & {
   name: string;
-  symbol?: string | null;
-  assetClass?: string;
-  secondary?: string;
+  assetClass: string;
   illustrative?: boolean;
 }) {
   const title = symbol ?? name;
-  const subtitle =
-    secondary ??
-    (title !== name ? name : assetClass ? labelize(assetClass) : "Investment");
+  const subtitle = title !== name ? name : labelize(assetClass);
 
   return (
     <span className="mono-identity">
       <InstrumentMark
         name={name}
         symbol={symbol}
-        assetClass={assetClass ?? "other"}
+        assetClass={assetClass}
         isin={isin}
         exchange={exchange}
         illustrative={illustrative}

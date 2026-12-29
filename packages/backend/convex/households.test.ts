@@ -89,29 +89,30 @@ it("rejects wrong email, unverified email, unauthenticated, expired, revoked and
     email: "invitee@example.invalid",
   });
   await expect(
-    foreign.mutation(api.households.acceptInvite, first),
+    foreign.mutation(api.households.acceptInvite, { token: first.token }),
   ).rejects.toThrow("INVALID_INVITE");
   await expect(
     t
       .withIdentity({ ...identity("invitee"), emailVerified: false })
-      .mutation(api.households.acceptInvite, first),
+      .mutation(api.households.acceptInvite, { token: first.token }),
   ).rejects.toThrow("INVALID_INVITE");
   await expect(
-    t.mutation(api.households.acceptInvite, first),
+    t.mutation(api.households.acceptInvite, { token: first.token }),
   ).rejects.toThrow();
   const second = await owner.action(api.actions.householdInvites.create, {
     email: "invitee@example.invalid",
   });
   await expect(
-    invitee.mutation(api.households.acceptInvite, first),
+    invitee.mutation(api.households.acceptInvite, { token: first.token }),
   ).rejects.toThrow("INVALID_INVITE");
   const [pending] = await owner.query(api.households.pendingInvites, {
     now: Date.now(),
   });
   if (!pending) throw new Error("Missing invite");
+  expect(pending.id).toBe(second.inviteId);
   await owner.mutation(api.households.revokeInvite, { inviteId: pending.id });
   await expect(
-    invitee.mutation(api.households.acceptInvite, second),
+    invitee.mutation(api.households.acceptInvite, { token: second.token }),
   ).rejects.toThrow("INVALID_INVITE");
   const third = await owner.action(api.actions.householdInvites.create, {
     email: "invitee@example.invalid",
@@ -119,7 +120,7 @@ it("rejects wrong email, unverified email, unauthenticated, expired, revoked and
   vi.useFakeTimers();
   vi.advanceTimersByTime(7 * 86400000);
   await expect(
-    invitee.mutation(api.households.acceptInvite, third),
+    invitee.mutation(api.households.acceptInvite, { token: third.token }),
   ).rejects.toThrow("INVALID_INVITE");
   const stored = await t.run((ctx) =>
     ctx.db.query("householdInvites").collect(),
@@ -130,12 +131,13 @@ it("rejects wrong email, unverified email, unauthenticated, expired, revoked and
 it("enforces scoped removal and deliberate ownership transfer, revokes pending links and records audit evidence", async () => {
   const { owner, invitee, foreign } = await setup();
   const prior = await invitee.query(api.users.current);
-  await invitee.mutation(
-    api.households.acceptInvite,
-    await owner.action(api.actions.householdInvites.create, {
+  const { token: inviteeToken } = await owner.action(
+    api.actions.householdInvites.create,
+    {
       email: "invitee@example.invalid",
-    }),
+    },
   );
+  await invitee.mutation(api.households.acceptInvite, { token: inviteeToken });
   const member = (await owner.query(api.households.members)).find(
     (entry) => entry.role === "viewer",
   );
@@ -194,8 +196,8 @@ it("handles independent concurrent redemptions and removal invalidates access im
     email: "invitee@example.invalid",
   });
   const results = await Promise.allSettled([
-    invitee.mutation(api.households.acceptInvite, invite),
-    invitee.mutation(api.households.acceptInvite, invite),
+    invitee.mutation(api.households.acceptInvite, { token: invite.token }),
+    invitee.mutation(api.households.acceptInvite, { token: invite.token }),
   ]);
   expect(
     results.filter((result) => result.status === "fulfilled"),
@@ -225,12 +227,13 @@ it("freezes management writes during migration verification", async () => {
 
 it("revokes outstanding links for a removed member and serializes acceptance against revocation", async () => {
   const { owner, invitee } = await setup();
-  await invitee.mutation(
-    api.households.acceptInvite,
-    await owner.action(api.actions.householdInvites.create, {
+  const { token: inviteeToken } = await owner.action(
+    api.actions.householdInvites.create,
+    {
       email: "invitee@example.invalid",
-    }),
+    },
   );
+  await invitee.mutation(api.households.acceptInvite, { token: inviteeToken });
   const pending = await owner.action(api.actions.householdInvites.create, {
     email: "invitee@example.invalid",
   });
@@ -240,7 +243,7 @@ it("revokes outstanding links for a removed member and serializes acceptance aga
   if (!member) throw new Error("Missing viewer");
   await owner.mutation(api.households.removeMember, { memberId: member.id });
   await expect(
-    invitee.mutation(api.households.acceptInvite, pending),
+    invitee.mutation(api.households.acceptInvite, { token: pending.token }),
   ).rejects.toThrow();
 
   const racing = await owner.action(api.actions.householdInvites.create, {
@@ -252,31 +255,33 @@ it("revokes outstanding links for a removed member and serializes acceptance aga
   if (!invite) throw new Error("Missing invite");
   const outcomes = await Promise.allSettled([
     owner.mutation(api.households.revokeInvite, { inviteId: invite.id }),
-    invitee.mutation(api.households.acceptInvite, racing),
+    invitee.mutation(api.households.acceptInvite, { token: racing.token }),
   ]);
   expect(outcomes[0]?.status).toBe("fulfilled");
   await expect(
-    invitee.mutation(api.households.acceptInvite, racing),
+    invitee.mutation(api.households.acceptInvite, { token: racing.token }),
   ).rejects.toThrow();
-  expect(
-    (await owner.query(api.households.members)).length,
-  ).toBeLessThanOrEqual(2);
+  expect(await owner.query(api.households.members)).toHaveLength(
+    outcomes[1].status === "fulfilled" ? 2 : 1,
+  );
 });
 
 it("blocks transfer during publication and allows only one of two independent concurrent transfers", async () => {
   const { t, owner, invitee, foreign } = await setup();
-  await invitee.mutation(
-    api.households.acceptInvite,
-    await owner.action(api.actions.householdInvites.create, {
+  const { token: inviteeToken } = await owner.action(
+    api.actions.householdInvites.create,
+    {
       email: "invitee@example.invalid",
-    }),
+    },
   );
-  await foreign.mutation(
-    api.households.acceptInvite,
-    await owner.action(api.actions.householdInvites.create, {
+  await invitee.mutation(api.households.acceptInvite, { token: inviteeToken });
+  const { token: foreignToken } = await owner.action(
+    api.actions.householdInvites.create,
+    {
       email: "foreign@example.invalid",
-    }),
+    },
   );
+  await foreign.mutation(api.households.acceptInvite, { token: foreignToken });
   const members = (await owner.query(api.households.members)).filter(
     (member) => member.role === "viewer",
   );
@@ -344,21 +349,23 @@ it("fails closed without signed email verification and consumes the same token o
     { ...baseIdentity, emailVerified: true },
   ]) {
     await expect(
-      t.withIdentity(claims).mutation(api.households.acceptInvite, invite),
+      t
+        .withIdentity(claims)
+        .mutation(api.households.acceptInvite, { token: invite.token }),
     ).rejects.toMatchObject({ data: { code: "VERIFIED_EMAIL_UNAVAILABLE" } });
   }
   await expect(
     t
       .withIdentity({ ...identity("invitee"), emailVerified: false })
-      .mutation(api.households.acceptInvite, invite),
+      .mutation(api.households.acceptInvite, { token: invite.token }),
   ).rejects.toMatchObject({ data: { code: "INVALID_INVITE" } });
   expect(
     await owner.query(api.households.pendingInvites, { now: Date.now() }),
   ).toHaveLength(1);
-  await invitee.mutation(api.households.acceptInvite, invite);
+  await invitee.mutation(api.households.acceptInvite, { token: invite.token });
   expect((await invitee.query(api.users.current)).role).toBe("viewer");
   await expect(
-    invitee.mutation(api.households.acceptInvite, invite),
+    invitee.mutation(api.households.acceptInvite, { token: invite.token }),
   ).rejects.toThrow();
 });
 
@@ -387,6 +394,65 @@ it("excludes expired invitations at the requested display time without consuming
       now: pending.expiresAt + 1,
     }),
   ).toEqual([]);
-  await invitee.mutation(api.households.acceptInvite, invitation);
+  await invitee.mutation(api.households.acceptInvite, {
+    token: invitation.token,
+  });
   expect((await invitee.query(api.users.current)).role).toBe("viewer");
+});
+
+it("keeps invitations for the same email isolated across households", async () => {
+  const { owner, invitee, foreign } = await setup();
+  const email = "invitee@example.invalid";
+  const first = await owner.action(api.actions.householdInvites.create, {
+    email,
+  });
+  const second = await foreign.action(api.actions.householdInvites.create, {
+    email,
+  });
+  const now = Date.now();
+
+  expect(
+    await owner.query(api.households.pendingInvites, { now }),
+  ).toMatchObject([{ id: first.inviteId, email }]);
+  expect(
+    await foreign.query(api.households.pendingInvites, { now }),
+  ).toMatchObject([{ id: second.inviteId, email }]);
+  await invitee.mutation(api.households.acceptInvite, { token: first.token });
+  await invitee.mutation(api.households.acceptInvite, { token: second.token });
+  expect(await invitee.query(api.households.list)).toHaveLength(3);
+});
+
+it("allows switching at the membership limit but refuses another household", async () => {
+  const { t, owner, invitee } = await setup();
+  const current = await invitee.query(api.users.current);
+  await t.run(async (ctx) => {
+    await ctx.db.patch("users", current.id, {
+      currentHouseholdId: current.householdId,
+    });
+    for (let i = 1; i < 32; i++) {
+      const householdId = await ctx.db.insert("households", {
+        ownerUserId: current.id,
+        name: `Household ${i}`,
+      });
+      await ctx.db.insert("householdMembers", {
+        userId: current.id,
+        householdId,
+        role: "owner",
+      });
+    }
+  });
+  const households = await invitee.query(api.households.list);
+  expect(households).toHaveLength(32);
+  const other = households.find((household) => !household.isCurrent);
+  if (!other) throw new Error("Expected another household");
+
+  await invitee.mutation(api.households.select, { householdId: other.id });
+  const { token } = await owner.action(api.actions.householdInvites.create, {
+    email: "invitee@example.invalid",
+  });
+  await expect(
+    invitee.mutation(api.households.acceptInvite, { token }),
+  ).rejects.toThrow("Household member capacity exceeded");
+  expect((await invitee.query(api.users.current)).householdId).toBe(other.id);
+  expect(await owner.query(api.households.members)).toHaveLength(1);
 });

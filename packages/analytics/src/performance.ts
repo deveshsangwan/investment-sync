@@ -1,3 +1,4 @@
+import { sum, roundMoney, roundPercent } from "./numbers";
 import { xirr, type CashFlow } from "./xirr";
 
 export type PerformanceDataQuality =
@@ -68,39 +69,14 @@ export function summarizePerformance(input: {
     terminalValue,
     input.asOfDate,
   );
-  if (exactXirr !== undefined) {
-    return {
-      xirr: roundPercent(exactXirr * 100),
-      dataQuality: "exact",
-      absoluteReturnPercent,
-      cagr: cagrFromValuations(input.valuations),
-      cashFlowCount: input.cashFlows.length,
-      valuationCount: input.valuations.length,
-      sourceXirrCoveragePercent: sourceXirrCoverage(input.holdings),
-    };
-  }
+  const resolved =
+    exactXirr === undefined
+      ? resolveAssetClassXirr(input)
+      : { xirr: roundPercent(exactXirr * 100), dataQuality: "exact" as const };
 
-  const weightedSourceXirr = weightedAverageSourceXirr(input.holdings);
-  if (weightedSourceXirr !== undefined) {
-    return {
-      xirr: roundPercent(weightedSourceXirr),
-      dataQuality: "source_provided",
-      absoluteReturnPercent,
-      cagr: cagrFromValuations(input.valuations),
-      cashFlowCount: input.cashFlows.length,
-      valuationCount: input.valuations.length,
-      sourceXirrCoveragePercent: sourceXirrCoverage(input.holdings),
-    };
-  }
-
-  const estimatedXirr = xirrFromValuationDeltas(input.valuations);
   return {
-    xirr:
-      estimatedXirr === undefined
-        ? undefined
-        : roundPercent(estimatedXirr * 100),
-    dataQuality:
-      estimatedXirr === undefined ? "insufficient_data" : "estimated",
+    xirr: resolved.xirr,
+    dataQuality: resolved.dataQuality,
     absoluteReturnPercent,
     cagr: cagrFromValuations(input.valuations),
     cashFlowCount: input.cashFlows.length,
@@ -133,29 +109,26 @@ export function resolveHoldingXirr(input: {
     };
   }
 
-  if (input.sourceXirr !== undefined && Number.isFinite(input.sourceXirr)) {
-    return {
-      xirr: roundPercent(input.sourceXirr),
-      dataQuality: "source_provided",
-    };
-  }
-
-  const estimatedRate = xirrFromValuationDeltas(input.valuations);
-  if (estimatedRate === undefined) {
-    return { dataQuality: "insufficient_data" };
-  }
-
-  return {
-    xirr: roundPercent(estimatedRate * 100),
-    dataQuality: "estimated",
-  };
+  return sourceOrEstimatedXirr(
+    Number.isFinite(input.sourceXirr) ? input.sourceXirr : undefined,
+    input.valuations,
+  );
 }
 
 export function resolveAssetClassXirr(input: {
   holdings: PerformanceHoldingInput[];
   valuations: PerformanceValuationInput[];
 }): ResolvedXirr {
-  const sourceXirr = weightedAverageSourceXirr(input.holdings);
+  return sourceOrEstimatedXirr(
+    weightedAverageSourceXirr(input.holdings),
+    input.valuations,
+  );
+}
+
+function sourceOrEstimatedXirr(
+  sourceXirr: number | undefined,
+  valuations: PerformanceValuationInput[],
+): ResolvedXirr {
   if (sourceXirr !== undefined) {
     return {
       xirr: roundPercent(sourceXirr),
@@ -163,7 +136,7 @@ export function resolveAssetClassXirr(input: {
     };
   }
 
-  const estimatedRate = xirrFromValuationDeltas(input.valuations);
+  const estimatedRate = xirrFromValuationDeltas(valuations);
   if (estimatedRate === undefined) {
     return { dataQuality: "insufficient_data" };
   }
@@ -252,15 +225,12 @@ export function xirrFromValuationDeltas(
     const current = sorted[index];
     if (!previous || !current) continue;
     const investedDelta = current.investedAmount - previous.investedAmount;
-    if (investedDelta > 0) {
+    if (investedDelta) {
       flows.push({ date: current.date, amount: -investedDelta });
-    } else if (investedDelta < 0) {
-      flows.push({ date: current.date, amount: Math.abs(investedDelta) });
     }
   }
   flows.push({ date: last.date, amount: last.currentValue });
-  const rate = xirr(flows);
-  return rate !== undefined && Number.isFinite(rate) ? rate : undefined;
+  return xirr(flows);
 }
 
 function cagrFromValuations(
@@ -318,19 +288,4 @@ function signedCashFlowAmount(flow: PerformanceCashFlowInput): number {
   }
   if (flow.type === "transfer") return flow.amount;
   return -Math.abs(flow.amount);
-}
-
-function sum(values: number[]): number {
-  return values.reduce(
-    (total, value) => total + (Number.isFinite(value) ? value : 0),
-    0,
-  );
-}
-
-function roundMoney(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-function roundPercent(value: number): number {
-  return Math.round(value * 100) / 100;
 }

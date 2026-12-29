@@ -7,7 +7,6 @@ interface ConvexQueryBoundaryProps {
   children: ReactNode;
   title: string;
   description: string;
-  fallbackClassName?: string;
   renderFallback?: (fallback: ReactNode, retry: () => void) => ReactNode;
 }
 
@@ -43,14 +42,9 @@ export class ConvexQueryBoundary extends Component<
           onRetry={this.retry}
         />
       );
-      const fallback = this.props.renderFallback
+      return this.props.renderFallback
         ? this.props.renderFallback(errorState, this.retry)
         : errorState;
-      return this.props.fallbackClassName ? (
-        <div className={this.props.fallbackClassName}>{fallback}</div>
-      ) : (
-        fallback
-      );
     }
 
     return <Fragment key={this.state.attempt}>{this.props.children}</Fragment>;

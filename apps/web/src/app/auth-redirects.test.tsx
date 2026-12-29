@@ -21,7 +21,6 @@ it("lets Clerk return to the requested page after sign-in or switching to sign-u
 
   const props = vi.mocked(SignIn).mock.calls[0]?.[0];
 
-  expect(props).toBeDefined();
   expect(props?.forceRedirectUrl).toBeUndefined();
   expect(props?.signUpForceRedirectUrl).toBeUndefined();
   expect(props?.fallbackRedirectUrl).toBe("/dashboard");
@@ -33,7 +32,6 @@ it("lets Clerk return to the requested page after sign-up or switching to sign-i
 
   const props = vi.mocked(SignUp).mock.calls[0]?.[0];
 
-  expect(props).toBeDefined();
   expect(props?.forceRedirectUrl).toBeUndefined();
   expect(props?.signInForceRedirectUrl).toBeUndefined();
   expect(props?.fallbackRedirectUrl).toBe("/dashboard");

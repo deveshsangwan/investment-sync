@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
+import { writeWorkbook } from "./workbook-fixtures";
 import { parseExactImportFile, parseImportFile } from "./index";
 import { adaptExactParseResultToLegacy } from "./exact-adapter";
 
@@ -108,12 +109,7 @@ function workbookFixture(hasExtraPrecision: boolean) {
     );
   }
 
-  const content: unknown = XLSX.write(workbook, {
-    type: "buffer",
-    bookType: "xlsx",
-  });
-  if (!Buffer.isBuffer(content))
-    throw new Error("Expected generated workbook buffer");
+  const content = writeWorkbook(workbook);
 
   return { fileName: "fake-exact-sections.xlsx", content };
 }
@@ -197,4 +193,77 @@ describe("exact workbook section financial cells", () => {
       });
     }
   });
+});
+
+describe("workbook date separators in the instrument column", () => {
+  it.each([
+    ["Stock Investments", "Security", "Invested Value", "Current Value"],
+    ["Mutual Funds", "Fund Name", "Invested Amount", "Current Value"],
+    ["US stocks", "Name", "Invested", "Current Value"],
+    ["ULIPS", "Name", "Invested", "Current Value"],
+    ["Crypto", "Name", "Invested", "Total Asset Value"],
+  ])(
+    "advances the %s date only for a standalone marker",
+    (sheet, name, invested, current) => {
+      const workbook = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.aoa_to_sheet([
+          ["Date", "Asset Type", "Investment Amount", "Current Value"],
+          ["2026-01-01", "Stocks", 100, 101],
+        ]),
+        "Investment Portfolio",
+      );
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.aoa_to_sheet([]),
+        "NPS",
+      );
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.aoa_to_sheet([]),
+        sheet === "Stock Investments" ? "Mutual Funds" : "Stock Investments",
+      );
+      XLSX.utils.book_append_sheet(
+        workbook,
+        XLSX.utils.aoa_to_sheet([
+          [name, invested, current],
+          ["2024"],
+          ["ABC", 100, 101],
+          ["2026-02-01"],
+          ["ABC", 100, 125],
+          ["2024", 50, 60],
+        ]),
+        sheet,
+      );
+
+      const file = {
+        fileName: "sections.xlsx",
+        content: writeWorkbook(workbook),
+      };
+      const exact = parseExactImportFile(file);
+
+      expect(exact.warnings).toEqual([]);
+      expect(exact.rows).toMatchObject([
+        {
+          instrumentName: "ABC",
+          currentValue: "101",
+          sourceDate: "2026-01-01",
+        },
+        {
+          instrumentName: "ABC",
+          currentValue: "125",
+          sourceDate: "2026-02-01",
+        },
+        {
+          instrumentName: "2024",
+          currentValue: "60",
+          sourceDate: "2026-02-01",
+        },
+      ]);
+      expect(parseImportFile(file).rows).toEqual(
+        adaptExactParseResultToLegacy(exact).rows,
+      );
+    },
+  );
 });

@@ -5,30 +5,29 @@ import schema from "../schema";
 import { modules } from "../test.setup";
 import { api } from "../_generated/api";
 
+const browserModules = {
+  ...modules,
+  "./testing/browserSeed.ts": () => import("../../src/testing/browserSeed"),
+};
 const seed = makeFunctionReference<"mutation", Record<string, never>, null>(
   "testing/browserSeed:seed",
 );
 afterEach(() => vi.unstubAllEnvs());
 
 test("browser fixtures cannot run in production or development", async () => {
-  const backend = convexTest(schema, {
-    ...modules,
-    "./testing/browserSeed.ts": () => import("../../src/testing/browserSeed"),
-  });
+  const backend = convexTest(schema, browserModules);
   for (const environment of ["production", "development", ""]) {
     vi.stubEnv("APP_ENV", environment);
     await expect(backend.mutation(seed, {})).rejects.toThrow(
       "Browser fixtures require an isolated test backend",
     );
   }
+  expect(await backend.run((ctx) => ctx.db.query("users").first())).toBeNull();
 });
 
 test("test fixtures seed a viewer with the same household and reject viewer writes", async () => {
   vi.stubEnv("APP_ENV", "test");
-  const backend = convexTest(schema, {
-    ...modules,
-    "./testing/browserSeed.ts": () => import("../../src/testing/browserSeed"),
-  });
+  const backend = convexTest(schema, browserModules);
   await backend.mutation(seed, {});
   const owner = backend.withIdentity({ subject: "e2e_owner" });
   const viewer = backend.withIdentity({ subject: "e2e_viewer" });
@@ -47,10 +46,7 @@ test("test fixtures seed a viewer with the same household and reject viewer writ
 
 test("the fake quote replaces an initialized rate slot without creating an ambiguous quote", async () => {
   vi.stubEnv("APP_ENV", "test");
-  const backend = convexTest(schema, {
-    ...modules,
-    "./testing/browserSeed.ts": () => import("../../src/testing/browserSeed"),
-  });
+  const backend = convexTest(schema, browserModules);
   const id = await backend.run((ctx) =>
     ctx.db.insert("currencyRates", {
       base: "USD",

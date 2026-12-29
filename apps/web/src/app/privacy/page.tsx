@@ -19,7 +19,7 @@ export default function PrivacyPage() {
 
       <LegalArticle
         title="Privacy"
-        updatedAt="12 July 2026"
+        updatedAt="26 December 2026"
         summary="Investment Sync processes your account identity and the portfolio files you choose to upload. Access is scoped to your signed-in household, and original files expire after 30 days by default."
       >
         <LegalSection heading="Account identity">
@@ -62,8 +62,9 @@ export default function PrivacyPage() {
 
         <LegalSection heading="Service providers">
           <p>
-            Clerk provides authentication. Supabase provides the database and
-            the private file storage this application uses.
+            Clerk provides authentication. Convex provides the database and
+            private file storage. Supabase was the previous provider and may
+            still hold copies of earlier records and files for recovery.
           </p>
         </LegalSection>
 

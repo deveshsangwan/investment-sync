@@ -1,9 +1,9 @@
 import { v } from "convex/values";
 import { internalMutation, internalQuery } from "./_generated/server";
 import { overviewProjection } from "./model/portfolioReads";
-import type { MutationCtx } from "./_generated/server";
 import {
   classifyQuoteAge,
+  currentRate,
   scheduleQuoteExpiry,
   usdInrRate,
 } from "./model/currencyRates";
@@ -140,21 +140,6 @@ export const markUnavailable = internalMutation({
   },
 });
 
-async function currentRate(ctx: Pick<MutationCtx, "db">) {
-  const rates = await ctx.db
-    .query("currencyRates")
-    .withIndex("by_base_and_quote_and_provider", (query) =>
-      query
-        .eq("base", usdInrRate.base)
-        .eq("quote", usdInrRate.quote)
-        .eq("provider", usdInrRate.provider),
-    )
-    .take(2);
-  if (rates.length > 1) throw new Error("USD/INR rate state is ambiguous");
-
-  return rates[0];
-}
-
 function validateRefreshRevision(revision: number) {
   if (!Number.isSafeInteger(revision) || revision < 1)
     throw new Error("Invalid currency-rate revision");
@@ -174,7 +159,11 @@ function validateQuote(rate: string, fetchedAt: string) {
 }
 
 export const historicalRequests = internalQuery({
-  args: { cursor: v.union(v.string(), v.null()), beforeDate: v.string() },
+  args: {
+    cursor: v.union(v.string(), v.null()),
+    beforeDate: v.string(),
+    afterDate: v.optional(v.string()),
+  },
   returns: v.object({
     dates: v.array(v.string()),
     continuationCursor: v.union(v.string(), v.null()),
@@ -200,6 +189,7 @@ export const historicalRequests = internalQuery({
             .filter(
               (point) =>
                 point.snapshotDate < args.beforeDate &&
+                (!args.afterDate || point.snapshotDate > args.afterDate) &&
                 point.totals.some(
                   (total) =>
                     total.currency === "USD" &&
@@ -211,7 +201,7 @@ export const historicalRequests = internalQuery({
         ),
       ];
 
-      for (const date of candidates) {
+      for (const date of candidates.sort()) {
         const existing = await ctx.db
           .query("historicalCurrencyRates")
           .withIndex("by_date", (q) => q.eq("date", date))

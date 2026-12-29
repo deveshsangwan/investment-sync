@@ -89,6 +89,13 @@ function assertProductionDatabaseUrl(databaseUrl) {
     fail("Production inventory refuses a local database URL");
   }
 
+  const modes = parsed.searchParams.getAll("sslmode");
+  if (
+    modes.length !== 1 ||
+    modes[0] !== "verify-full" ||
+    parsed.searchParams.has("ssl")
+  )
+    fail("Production inventory requires sslmode=verify-full");
   return parsed;
 }
 
@@ -99,6 +106,7 @@ function assertProductionStorageUrl(storageUrl) {
     fail("Production storage inventory refuses a local Supabase URL");
   }
 
+  if (parsed.protocol !== "https:") fail("Production Storage requires HTTPS");
   return parsed;
 }
 
@@ -161,6 +169,13 @@ function stripQuotes(value) {
   return value;
 }
 
+function safeErrorCode(error) {
+  const code = error && typeof error === "object" ? error.code : undefined;
+  return typeof code === "string" && /^[A-Z0-9]{2,10}$/.test(code)
+    ? ` (${code})`
+    : "";
+}
+
 function fail(message) {
   console.error(message);
   process.exit(1);
@@ -176,5 +191,6 @@ module.exports = {
   assertProductionDatabaseUrl,
   assertProductionStorageUrl,
   sourceFingerprint,
+  safeErrorCode,
   writeProtectedJson,
 };

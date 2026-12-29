@@ -40,12 +40,9 @@ export const seal = internalMutation({
       args.manifest.length > publicationLimits.receipts
     )
       throw new Error("Publication manifest capacity exceeded");
-    const seen = new Set<string>();
     const nextIndex = new Map<string, number>();
     for (const entry of args.manifest) {
-      const key = `${entry.stage}:${entry.index}`;
       if (
-        seen.has(key) ||
         entry.index !== (nextIndex.get(entry.stage) ?? 0) ||
         !Number.isSafeInteger(entry.count) ||
         entry.count < 1 ||
@@ -55,7 +52,6 @@ export const seal = internalMutation({
         !/^[a-f0-9]{64}$/.test(entry.digest)
       )
         throw new Error("Invalid publication manifest");
-      seen.add(key);
       nextIndex.set(entry.stage, entry.index + 1);
     }
     const base = version.baseVersionId
@@ -237,8 +233,6 @@ export const finalize = internalMutation({
         );
       }
     }
-    if (expected.size !== 0)
-      throw new Error("Publication receipt keys are incomplete");
     facts.sort(
       (left, right) => left.provenance.rowNumber - right.provenance.rowNumber,
     );
