@@ -514,7 +514,7 @@ async function readBounded<T>(
   return rows;
 }
 
-function historyByKind(
+export function historyByKind(
   ctx: QueryCtx,
   versionId: Id<"portfolioVersions">,
   kind: Doc<"portfolioHistoryFacts">["kind"],
