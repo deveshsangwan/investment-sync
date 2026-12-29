@@ -13,6 +13,7 @@ const {
   writeFileBytes,
   sha256,
   protectedPath,
+  validateFixtureFiles,
   writeFailure,
 } = require("./phase6-artifacts.cjs");
 
@@ -44,10 +45,9 @@ async function extractSnapshot({
         const [clock] = await transaction.execute(
           sql.raw("select transaction_timestamp()::text as timestamp"),
         );
-        const frozenTime =
-          evaluationTime ?? new Date(clock.timestamp).toISOString();
-        if (!Number.isFinite(Date.parse(frozenTime)))
-          throw new Error("Invalid evaluation time");
+        const frozenTime = new Date(
+          evaluationTime ?? clock.timestamp,
+        ).toISOString();
         const [layout] = await transaction.execute(
           sql.raw(`select
           to_regclass('public.source_snapshots') is not null as declarations,
@@ -95,6 +95,7 @@ async function extractSnapshot({
           tables.households.map((row) => row.id),
           frozenTime,
           tables.holding_snapshots,
+          schemaVersion,
         );
         const sourceFiles = await captureFiles(
           tables.import_batches,
@@ -201,6 +202,21 @@ async function captureFiles(
   return files;
 }
 
+function readSyntheticFiles(file) {
+  const records = JSON.parse(fs.readFileSync(protectedPath(file), "utf8"));
+  const directory = path.dirname(file);
+  const receipt = protectedPath(path.join(directory, "fixture-metadata.json"));
+  if (path.basename(file) === "fixture-files.json" || fs.existsSync(receipt))
+    validateFixtureFiles(records, JSON.parse(fs.readFileSync(receipt, "utf8")));
+
+  return new Map(
+    records.map((record) => [
+      record.storagePath,
+      fs.readFileSync(protectedPath(path.resolve(directory, record.artifact))),
+    ]),
+  );
+}
+
 async function main() {
   const args = parseArguments(process.argv.slice(2));
   assertAllowedArguments(args, [
@@ -223,16 +239,7 @@ async function main() {
   if (args.has("synthetic-files")) {
     if (sourceKind !== "synthetic")
       throw new Error("Production extraction refuses synthetic files");
-    const file = protectedPath(args.get("synthetic-files"));
-    const records = JSON.parse(fs.readFileSync(file, "utf8"));
-    syntheticFiles = new Map(
-      records.map((record) => [
-        record.storagePath,
-        fs.readFileSync(
-          protectedPath(path.resolve(path.dirname(file), record.artifact)),
-        ),
-      ]),
-    );
+    syntheticFiles = readSyntheticFiles(args.get("synthetic-files"));
   }
 
   const { collectLegacyViews } = require("./legacy-views.ts");
@@ -258,4 +265,4 @@ if (require.main === module)
     console.error("Snapshot export failed; no production writes performed");
     process.exitCode = 1;
   });
-module.exports = { extractSnapshot, captureFiles };
+module.exports = { extractSnapshot, captureFiles, readSyntheticFiles };

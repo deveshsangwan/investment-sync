@@ -188,6 +188,25 @@ async function latestCurrentHoldingRows(
   const declarationWorkbook = sql`a.name = 'US Stocks' and a.provider = 'Manual Workbook'
     and ss.source_type = 'investment_portfolio_xlsx' and ss.asset_class = 'us_stock'
     and ss.currency = 'USD' and ss.source_group = 'US stocks'`;
+  const declarationBoundaries = ctx.legacySnapshot
+    ? sql``
+    : sql`
+      union all
+      select
+        case when (${declarationVested}) or (${declarationWorkbook})
+          then jsonb_build_array('workbook-vested-us-stocks')
+          else jsonb_build_array(ss.account_id, a.name, a.provider,
+            ss.asset_class, ss.currency, ss.source_group)
+        end as "sourceGroup",
+        ss.snapshot_date::text as "snapshotDate",
+        case when (${declarationVested}) then 1 else 0 end as "sourcePriority",
+        ss.import_batch_id::text as "declarationBatch",
+        ss.source_sequence as "sourceSequence",
+        ss.row_number as "rowNumber"
+      from source_snapshots ss
+      inner join accounts a on a.id = ss.account_id
+      where ss.household_id = ${ctx.membership.householdId} ${declarationAssetClassFilter}
+        ${asOfDate ? sql`and ss.snapshot_date <= ${asOfDate}` : sql``}`;
   const currentAtBoundary = sql`eligible."snapshotDate" = latest."snapshotDate"
     and eligible."sourcePriority" = latest."sourcePriority"
     and (latest."declarationBatch" is null
@@ -224,7 +243,7 @@ async function latestCurrentHoldingRows(
         end as "sourceGroup",
         case when (${isVestedSource}) then 1 else 0 end as "sourcePriority",
         hs.import_batch_id::text as "batchId",
-        coalesce(ib.source_sequence, floor(extract(epoch from hs.created_at) * 1000)::bigint) as "sourceSequence",
+        coalesce(${ctx.legacySnapshot ? sql`null` : sql`ib.source_sequence`}, floor(extract(epoch from hs.created_at) * 1000)::bigint) as "sourceSequence",
         hs.id::text as "id",
         hs.account_id::text as "accountId",
         hs.instrument_id::text as "instrumentId",
@@ -276,29 +295,11 @@ async function latestCurrentHoldingRows(
           where ${aggregateSnapshotGroupMatchSql(sql.raw("details"), sql.raw("base"))}
         )
     ),
-    declaration_boundaries as (
-      select
-        case when (${declarationVested}) or (${declarationWorkbook})
-          then jsonb_build_array('workbook-vested-us-stocks')
-          else jsonb_build_array(ss.account_id, a.name, a.provider,
-            ss.asset_class, ss.currency, ss.source_group)
-        end as "sourceGroup",
-        ss.snapshot_date::text as "snapshotDate",
-        case when (${declarationVested}) then 1 else 0 end as "sourcePriority",
-        ss.import_batch_id::text as "declarationBatch",
-        ss.source_sequence as "sourceSequence",
-        ss.row_number as "rowNumber"
-      from source_snapshots ss
-      inner join accounts a on a.id = ss.account_id
-      where ss.household_id = ${ctx.membership.householdId} ${declarationAssetClassFilter}
-        ${asOfDate ? sql`and ss.snapshot_date <= ${asOfDate}` : sql``}
-    ),
     boundaries as (
       select "sourceGroup", "snapshotDate", "sourcePriority",
         null::text as "declarationBatch", "sourceSequence", 0 as "rowNumber"
       from eligible
-      union all
-      select * from declaration_boundaries
+      ${declarationBoundaries}
     ),
     latest_group_dates as (
       select distinct on ("sourceGroup") *
@@ -362,6 +363,8 @@ async function latestCurrentHoldingRows(
 }
 
 export async function latestSourceSnapshotDate(ctx: PortfolioContext) {
+  if (ctx.legacySnapshot) return null;
+
   const [row] = await ctx.db
     .select({ date: sql<string | null>`max(${sourceSnapshots.snapshotDate})` })
     .from(sourceSnapshots)
@@ -372,7 +375,9 @@ export async function latestSourceSnapshotDate(ctx: PortfolioContext) {
 
 // Historical charts keep their reported-date semantics. An explicit same-day
 // replacement must still remove rows omitted from the replacement report.
-export function retainedAtDeclaredSnapshotSql() {
+export function retainedAtDeclaredSnapshotSql(ctx: PortfolioContext) {
+  if (ctx.legacySnapshot) return undefined;
+
   return sql`not exists (
     select 1 from source_snapshots ss
     inner join accounts sa on sa.id = ss.account_id

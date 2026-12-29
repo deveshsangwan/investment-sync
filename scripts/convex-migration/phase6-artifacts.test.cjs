@@ -2,7 +2,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs");
 const path = require("node:path");
 const { test } = require("node:test");
-const { loadSnapshot } = require("./load-snapshot.cjs");
+const { loadSnapshot, verifySourceArtifacts } = require("./load-snapshot.cjs");
 const {
   legacyTables,
   canonicalJson,
@@ -246,6 +246,46 @@ test("v1 archives retain their original sealed layout while v2 explicitly requir
     delete current.tables.source_snapshots;
     fs.writeFileSync(currentFile, JSON.stringify(current));
     assert.throws(() => readSnapshot(currentFile), /incomplete/);
+  } finally {
+    fs.rmSync(path.dirname(file), { recursive: true });
+  }
+});
+
+test("preflight refuses to reinterpret a sealed noncanonical evaluation time", async () => {
+  const snapshot = sealSnapshot({
+    ...unsealedFixture(),
+    evaluationTime: "2026-06-20T12:00:00Z",
+  });
+  const originalDigest = snapshot.inputDigest;
+  assert.throws(() => verifySourceArtifacts(snapshot), /canonical UTC/);
+  await assert.rejects(
+    loadSnapshot(
+      snapshot,
+      "",
+      { invoke: () => assert.fail("unexpected write") },
+      "test",
+    ),
+    /canonical UTC/,
+  );
+  assert.equal(snapshot.inputDigest, originalDigest);
+  assert.equal(snapshot.evaluationTime, "2026-06-20T12:00:00Z");
+});
+
+test("direct synthetic export checks the receipt before treating omitted uploads as missing", () => {
+  const { readSyntheticFiles } = require("./export-snapshot.cjs");
+  const { writeFileBytes } = require("./phase6-artifacts.cjs");
+  const runId = `phase6-fixture-files-${process.pid}`;
+  const bytes = Buffer.from("generated");
+  const { artifact } = writeFileBytes(runId, bytes);
+  const files = [{ storagePath: "fixture.csv", artifact }];
+  const file = writeArtifact(runId, "fixture-files.json", files);
+  try {
+    writeArtifact(runId, "fixture-metadata.json", {
+      filesDigest: digest(files),
+    });
+    assert.deepEqual(readSyntheticFiles(file).get("fixture.csv"), bytes);
+    fs.writeFileSync(file, "[]");
+    assert.throws(() => readSyntheticFiles(file), /manifest is invalid/);
   } finally {
     fs.rmSync(path.dirname(file), { recursive: true });
   }

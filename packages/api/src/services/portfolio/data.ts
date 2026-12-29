@@ -114,7 +114,7 @@ async function holdingSnapshotTimelineRowsUncached(
     .where(
       and(
         eq(holdingSnapshots.householdId, ctx.membership.householdId),
-        retainedAtDeclaredSnapshotSql(),
+        retainedAtDeclaredSnapshotSql(ctx),
       ),
     )
     .orderBy(
@@ -127,10 +127,7 @@ async function holdingSnapshotTimelineRowsUncached(
     ctx.db,
   );
   const totalsByDate = aggregateSnapshotTotalsByDate(rows, usdInrRate?.rate);
-  const declarations = await ctx.db
-    .select({ snapshotDate: sourceSnapshots.snapshotDate })
-    .from(sourceSnapshots)
-    .where(eq(sourceSnapshots.householdId, ctx.membership.householdId));
+  const declarations = await sourceSnapshotDates(ctx);
   const firstDeclarationDate = declarations
     .map((declaration) => declaration.snapshotDate)
     .sort()[0];
@@ -196,7 +193,7 @@ export async function assetClassSnapshotRows(
           and(
             eq(holdingSnapshots.householdId, ctx.membership.householdId),
             eq(instruments.assetClass, assetClass),
-            retainedAtDeclaredSnapshotSql(),
+            retainedAtDeclaredSnapshotSql(ctx),
           ),
         )
         .orderBy(
@@ -278,6 +275,8 @@ export async function sourceSnapshotDates(
   ctx: PortfolioContext,
   assetClass?: AssetClass,
 ) {
+  if (ctx.legacySnapshot) return [];
+
   return ctx.db
     .select({ snapshotDate: sourceSnapshots.snapshotDate })
     .from(sourceSnapshots)

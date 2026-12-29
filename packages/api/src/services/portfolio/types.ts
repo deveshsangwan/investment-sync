@@ -3,6 +3,8 @@ import type { ApiContext } from "../../context";
 
 export type PortfolioContext = ApiContext & {
   membership: { householdId: string };
+  /** Set only by an export against the pre-declaration SQL schema. */
+  legacySnapshot?: boolean;
 };
 
 export type AssetClass = (typeof assetClassEnum.enumValues)[number];

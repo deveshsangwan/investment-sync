@@ -35,6 +35,12 @@ interface RuntimeHelpers {
 
 const requireFromScript = createRequire(path.resolve(__dirname, "runtime.cjs"));
 const runtime = requireFromScript("./runtime.cjs") as RuntimeHelpers;
+const { digest, validateFixtureFiles } = requireFromScript(
+  "./phase6-artifacts.cjs",
+) as {
+  digest: (value: unknown) => string;
+  validateFixtureFiles: (files: unknown, metadata: unknown) => FixtureFile[];
+};
 const requireFromDatabase = createRequire(
   path.resolve(__dirname, "../../packages/db/package.json"),
 );
@@ -46,7 +52,7 @@ const { createClient } = requireFromDatabase("@supabase/supabase-js") as {
   ) => ApiContext["supabase"];
 };
 const EVALUATION_TIME = "2026-06-20T12:00:00.000Z";
-const FIXTURE_VERSION = "phase6-generated-v3";
+const FIXTURE_VERSION = "phase6-generated-v4";
 const FIXED_DATE = new Date(EVALUATION_TIME);
 const FUTURE_EXPIRY = new Date("2026-07-20T12:00:00.000Z");
 const PAST_EXPIRY = new Date("2026-06-01T12:00:00.000Z");
@@ -83,8 +89,8 @@ type FixtureBatch = {
 
 type FixtureFile = { storagePath: string; artifact: string };
 
-async function main() {
-  const args = runtime.parseArguments(process.argv.slice(2));
+export function fixtureArguments(argv: string[]) {
+  const args = runtime.parseArguments(argv);
   runtime.assertAllowedArguments(args, ["env-file", "run-id"]);
   const envFile = args.get("env-file");
   const runId = args.get("run-id");
@@ -92,6 +98,11 @@ async function main() {
     throw new Error("Pass an explicit --env-file and filesystem-safe --run-id");
   }
 
+  return { envFile, runId };
+}
+
+async function main() {
+  const { envFile, runId } = fixtureArguments(process.argv.slice(2));
   const environment = runtime.loadExplicitEnvironment(path.resolve(envFile));
   const databaseUrl = environment.DATABASE_URL;
   if (!databaseUrl) throw new Error("Explicit environment lacks DATABASE_URL");
@@ -158,6 +169,7 @@ async function main() {
       fixtureVersion: FIXTURE_VERSION,
       evaluationTime: EVALUATION_TIME,
       sourceDigest: contents.digest,
+      filesDigest: digest(files),
       counts: contents.counts,
       pendingExpiredBatchId: fixtureId("batch:expired-pending"),
       declaredRowCountBatchId: fixtureId("batch:historical-declared-seven"),
@@ -620,8 +632,6 @@ function fixtureBatches(memberships: MembershipContext[]): FixtureBatch[] {
       },
     ],
     sourceType: "vested_drivewealth_xlsx",
-    status: "committed",
-    commit: true,
   });
 
   return batches;
@@ -945,18 +955,7 @@ async function verifyExistingFixture(
   }
 
   const files: unknown = JSON.parse(fs.readFileSync(filesPath, "utf8"));
-  if (!Array.isArray(files))
-    throw new Error("Generated source-file manifest is invalid");
-  for (const untrustedEntry of files) {
-    const entry: unknown = untrustedEntry;
-    if (
-      !entry ||
-      typeof entry !== "object" ||
-      !("artifact" in entry) ||
-      typeof entry.artifact !== "string" ||
-      !/^[0-9a-f]{64}\.bin$/.test(entry.artifact)
-    )
-      throw new Error("Generated source-file manifest is invalid");
+  for (const entry of validateFixtureFiles(files, metadata)) {
     const artifact = path.join(runDirectory, entry.artifact);
     if (
       fs.lstatSync(artifact).isSymbolicLink() ||
@@ -967,9 +966,10 @@ async function verifyExistingFixture(
   }
 }
 
-main().catch(() => {
-  console.error(
-    "Generated fixture creation failed; no production or non-loopback database was modified",
-  );
-  process.exitCode = 1;
-});
+if (require.main === module)
+  main().catch(() => {
+    console.error(
+      "Generated fixture creation failed; no production or non-loopback database was modified",
+    );
+    process.exitCode = 1;
+  });
