@@ -1,58 +1,11 @@
 import { v } from "convex/values";
 import { internal } from "./_generated/api";
-import type { Id } from "./_generated/dataModel";
-import type { QueryCtx } from "./_generated/server";
 import { internalMutation } from "./_generated/server";
 import { hasMigrationWriteFreeze } from "./model/migrationFreeze";
-
-function cleanupRange(
-  ctx: QueryCtx,
-  versionId: Id<"portfolioVersions">,
-  stage: number,
-) {
-  switch (stage) {
-    case 0:
-      return ctx.db
-        .query("portfolioPositions")
-        .withIndex("by_versionId_and_positionKey", (q) =>
-          q.eq("versionId", versionId),
-        );
-    case 1:
-      return ctx.db
-        .query("portfolioHistoryScopes")
-        .withIndex("by_versionId_and_key_and_index", (q) =>
-          q.eq("versionId", versionId),
-        );
-    case 2:
-      return ctx.db
-        .query("portfolioHistoryFacts")
-        .withIndex("by_versionId_and_key", (q) => q.eq("versionId", versionId));
-    case 3:
-      return ctx.db
-        .query("portfolioSummaries")
-        .withIndex("by_versionId", (q) => q.eq("versionId", versionId));
-    case 4:
-      return ctx.db
-        .query("assetClassSummaries")
-        .withIndex("by_versionId_and_assetClass", (q) =>
-          q.eq("versionId", versionId),
-        );
-    case 5:
-      return ctx.db
-        .query("portfolioTimeline")
-        .withIndex("by_versionId_and_assetClass_and_date", (q) =>
-          q.eq("versionId", versionId),
-        );
-    case 6:
-      return ctx.db
-        .query("publicationReceipts")
-        .withIndex("by_versionId_and_stage_and_index", (q) =>
-          q.eq("versionId", versionId),
-        );
-    default:
-      throw new Error("Invalid publication cleanup stage");
-  }
-}
+import {
+  projectionRange,
+  projectionTables,
+} from "./model/publicationProjection";
 
 export const cleanupVersion = internalMutation({
   args: { versionId: v.id("portfolioVersions"), stage: v.number() },
@@ -76,7 +29,10 @@ export const cleanupVersion = internalMutation({
       candidate?.baseVersionId === version._id
     )
       return null;
-    const rows = await cleanupRange(ctx, version._id, args.stage).take(100);
+    const table = projectionTables[args.stage];
+    if (!table) throw new Error("Invalid publication cleanup stage");
+
+    const rows = await projectionRange(ctx, version._id, table).take(100);
     for (const row of rows) await ctx.db.delete(row._id);
     if (rows.length === 100)
       await ctx.scheduler.runAfter(
@@ -84,7 +40,7 @@ export const cleanupVersion = internalMutation({
         internal.publicationCleanup.cleanupVersion,
         args,
       );
-    else if (args.stage < 6)
+    else if (args.stage + 1 < projectionTables.length)
       await ctx.scheduler.runAfter(
         0,
         internal.publicationCleanup.cleanupVersion,
