@@ -140,7 +140,7 @@ async function loadMembership(
         .onConflictDoUpdate({
           target: users.clerkUserId,
           set: {
-            email: ctx.auth.email === undefined ? users.email : ctx.auth.email,
+            email: ctx.auth.email ?? users.email,
           },
         })
         .returning();

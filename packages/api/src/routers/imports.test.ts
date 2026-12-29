@@ -1,6 +1,4 @@
-import { afterEach, describe, expect, it, vi } from "vitest";
-import { Effect } from "effect";
-import * as imports from "../services/import-service";
+import { describe, expect, it } from "vitest";
 import type { ApiContext } from "../context";
 import type { MembershipContext } from "../services/membership";
 import { appRouter } from "../root";
@@ -24,41 +22,17 @@ function callerWithRole(role: string) {
     supabase: {} as ApiContext["supabase"],
   } satisfies ApiContext;
 
-  return { caller: appRouter.createCaller(ctx), membership };
+  return appRouter.createCaller(ctx);
 }
 
 describe("imports.commit role guard", () => {
-  afterEach(() => {
-    vi.restoreAllMocks();
-  });
-
   it("rejects non-owner members with FORBIDDEN", async () => {
-    const { caller } = callerWithRole("viewer");
-    const commit = vi.spyOn(imports, "commitImport");
+    const caller = callerWithRole("viewer");
 
     await expect(
       caller.imports.commit({
         importBatchId: "00000000-0000-0000-0000-000000000003",
       }),
     ).rejects.toMatchObject({ code: "FORBIDDEN" });
-    expect(commit).not.toHaveBeenCalled();
-  });
-
-  it("passes the owner and requested batch to the commit service", async () => {
-    const { caller, membership } = callerWithRole("owner");
-    const importBatchId = "00000000-0000-0000-0000-000000000003";
-    const commit = vi
-      .spyOn(imports, "commitImport")
-      .mockReturnValue(Effect.succeed({ committed: 7 }));
-
-    await expect(caller.imports.commit({ importBatchId })).resolves.toEqual({
-      committed: 7,
-    });
-    expect(commit).toHaveBeenCalledOnce();
-    expect(commit).toHaveBeenCalledWith(
-      expect.objectContaining({ membership }),
-      membership,
-      importBatchId,
-    );
   });
 });

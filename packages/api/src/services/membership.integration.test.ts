@@ -4,6 +4,8 @@ import { beforeEach, describe, expect, it } from "vitest";
 import { appRouter } from "../root";
 import {
   contextFor,
+  createFixture,
+  holdingRow,
   requireTestDatabaseUrlInCi,
   resetDatabase,
   testDatabase,
@@ -33,16 +35,29 @@ describeDb("membership provisioning", () => {
     });
   });
 
-  it("keeps an existing profile email when provisioning without an email claim", async () => {
-    const clerkUserId = randomUUID();
-    const email = "existing@example.com";
-    await db.insert(users).values({ clerkUserId, email });
-    const ctx = contextFor(db, { clerkUserId });
-    ctx.auth = { userId: clerkUserId };
+  it.each([undefined, null])(
+    "keeps the stored email for an absent claim (%s)",
+    async (claim) => {
+      const clerkUserId = randomUUID();
+      const email = "existing@example.com";
+      await db.insert(users).values({ clerkUserId, email });
+      const ctx = contextFor(db, { clerkUserId });
+      ctx.auth = { userId: clerkUserId, email: claim };
 
-    await expect(appRouter.createCaller(ctx).auth.me()).resolves.toMatchObject({
-      user: { clerkUserId, email },
-    });
+      await expect(
+        appRouter.createCaller(ctx).auth.me(),
+      ).resolves.toMatchObject({
+        user: { clerkUserId, email },
+      });
+    },
+  );
+
+  it("lets a provisioned owner commit the requested import", async () => {
+    const fixture = await createFixture(db, [holdingRow()]);
+    const caller = appRouter.createCaller(contextFor(db, fixture));
+    await expect(
+      caller.imports.commit({ importBatchId: fixture.batchId }),
+    ).resolves.toMatchObject({ committed: 1 });
   });
 
   it("rejects a missing user before caching the membership lookup", async () => {
