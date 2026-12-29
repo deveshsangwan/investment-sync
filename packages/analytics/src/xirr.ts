@@ -4,18 +4,50 @@ export interface CashFlow {
 }
 
 export function xirr(cashFlows: CashFlow[], guess = 0.1): number | undefined {
-  if (cashFlows.length < 2) return undefined;
-  const hasPositive = cashFlows.some((flow) => flow.amount > 0);
-  const hasNegative = cashFlows.some((flow) => flow.amount < 0);
-  if (!hasPositive || !hasNegative) return undefined;
+  // Group before discounting. Compensated summation limits accumulated rounding
+  // error, but even 0.1 + 0.2 - 0.3 has a residual in the input doubles.
+  const byTime = new Map<
+    number,
+    { sum: number; correction: number; gross: number }
+  >();
+  for (const { date, amount } of cashFlows) {
+    const time = date.getTime();
+    if (!Number.isFinite(time) || !Number.isFinite(amount)) return undefined;
+
+    const group = byTime.get(time) ?? { sum: 0, correction: 0, gross: 0 };
+    const next = group.sum + amount;
+    group.correction +=
+      Math.abs(group.sum) >= Math.abs(amount)
+        ? group.sum - next + amount
+        : amount - next + group.sum;
+    group.sum = next;
+    group.gross += Math.abs(amount);
+    byTime.set(time, group);
+  }
+
+  const net: CashFlow[] = [];
+  for (const [time, group] of byTime) {
+    const amount = group.sum + group.correction;
+    if (!Number.isFinite(amount) || !Number.isFinite(group.gross))
+      return undefined;
+    if (Math.abs(amount) <= Number.EPSILON * group.gross) continue;
+
+    net.push({ date: new Date(time), amount });
+  }
+
+  if (
+    !net.some((flow) => flow.amount > 0) ||
+    !net.some((flow) => flow.amount < 0)
+  )
+    return undefined;
 
   const guesses = uniqueNumbers([guess, 0.1, 0, 0.25, 0.5, 1, -0.25, -0.5]);
   for (const initialGuess of guesses) {
-    const solved = newtonXirr(cashFlows, initialGuess);
+    const solved = newtonXirr(net, initialGuess);
     if (solved !== undefined) return solved;
   }
 
-  return bracketedXirr(cashFlows);
+  return bracketedXirr(net);
 }
 
 function newtonXirr(
@@ -26,10 +58,27 @@ function newtonXirr(
   for (let iteration = 0; iteration < 100; iteration += 1) {
     const value = xnpv(rate, cashFlows);
     const derivative = xnpvDerivative(rate, cashFlows);
-    if (Math.abs(derivative) < 1e-10) return undefined;
+    if (derivative === 0 || !Number.isFinite(derivative)) return undefined;
+
     const nextRate = rate - value / derivative;
     if (!Number.isFinite(nextRate) || nextRate <= -0.999999) return undefined;
-    if (Math.abs(nextRate - rate) < 1e-7) return nextRate;
+    // A short step near a turning point can still miss zero entirely.
+    if (Math.abs(nextRate - rate) < 1e-7) {
+      const nextValue = xnpv(nextRate, cashFlows);
+      if (!Number.isFinite(nextValue)) return undefined;
+      if (nextValue === 0) return nextRate;
+
+      const left = xnpv(nextRate - 1e-7, cashFlows);
+      const right = xnpv(nextRate + 1e-7, cashFlows);
+      if (
+        Number.isFinite(left) &&
+        Number.isFinite(right) &&
+        Math.sign(left) !== Math.sign(right)
+      )
+        return nextRate;
+      if (nextRate === rate) return undefined;
+    }
+
     rate = nextRate;
   }
 
@@ -50,8 +99,8 @@ function bracketedXirr(cashFlows: CashFlow[]): number | undefined {
     const leftValue = xnpv(left, cashFlows);
     const rightValue = xnpv(right, cashFlows);
     if (!Number.isFinite(leftValue) || !Number.isFinite(rightValue)) continue;
-    if (Math.abs(leftValue) < 1e-7) return left;
-    if (Math.abs(rightValue) < 1e-7) return right;
+    if (leftValue === 0) return left;
+    if (rightValue === 0) return right;
     if (Math.sign(leftValue) === Math.sign(rightValue)) continue;
 
     return bisectXirr(cashFlows, left, right);
@@ -73,7 +122,7 @@ function bisectXirr(
     const mid = (left + right) / 2;
     const midValue = xnpv(mid, cashFlows);
     if (!Number.isFinite(midValue)) return undefined;
-    if (Math.abs(midValue) < 1e-7 || Math.abs(right - left) < 1e-7) {
+    if (midValue === 0 || Math.abs(right - left) < 1e-7) {
       return mid;
     }
     if (Math.sign(leftValue) === Math.sign(midValue)) {
