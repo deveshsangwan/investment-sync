@@ -104,6 +104,11 @@ export const portfolioView = internalQuery({
     const visible = active
       ? await archivedProjection(ctx, active, accounts)
       : null;
+    const archived = new Set(
+      accounts
+        .filter((account) => account.isArchived)
+        .map((account) => account.key),
+    );
     const quote = { ...args.quote, timelinePolicy: args.timelinePolicy };
     const named = (projection: PortfolioProjection) =>
       applyAccountNames(projection, accounts);
@@ -117,49 +122,42 @@ export const portfolioView = internalQuery({
               : emptyProjection(),
           );
           if (args.timelinePolicy === "legacySpot") {
-            const archived = new Set(
-              accounts
-                .filter((account) => account.isArchived)
-                .map((account) => account.key),
+            const history = async (kind: "source_snapshot" | "holding") => {
+              if (visible)
+                return visible.history.filter((doc) => doc.kind === kind);
+              return version ? historyByKind(ctx, version._id, kind) : [];
+            };
+            const declarations = (await history("source_snapshot")).map(
+              decodeSourceSnapshot,
             );
-            const declarations = version
-              ? (await historyByKind(ctx, version._id, "source_snapshot")).map(
-                  decodeSourceSnapshot,
-                )
-              : [];
-            const firstDeclaration = declarations
-              .filter((fact) => !archived.has(fact.accountKey))
-              .map((fact) => fact.snapshotDate)
-              .sort()[0];
-
+            const firstDeclaration = firstVisibleDeclaration(
+              declarations,
+              archived,
+            );
             const observations =
-              version && (!projection.valuations.length || firstDeclaration)
-                ? (await historyByKind(ctx, version._id, "holding")).map(
-                    decodePortfolioHolding,
-                  )
+              !projection.valuations.length || firstDeclaration
+                ? (await history("holding")).map(decodePortfolioHolding)
                 : [];
+
             // SQL keeps reported household totals when an archived account
             // has never contributed any facts. Keep the live view unchanged.
             let legacyProjection = projection;
             if (
               visible &&
-              version &&
               !observations.some((fact) => archived.has(fact.accountKey)) &&
               !declarations.some((fact) => archived.has(fact.accountKey))
             ) {
-              const transactions = await historyByKind(
-                ctx,
-                version._id,
-                "transaction",
+              const transactions = visible.history.filter(
+                (doc) => doc.kind === "transaction",
               );
               if (
                 !transactions.some((doc) =>
                   archived.has(decodePortfolioTransaction(doc).accountKey),
                 )
               ) {
-                const valuations = (
-                  await historyByKind(ctx, version._id, "valuation")
-                ).map(decodePortfolioValuation);
+                const valuations = visible.history
+                  .filter((doc) => doc.kind === "valuation")
+                  .map(decodePortfolioValuation);
                 legacyProjection = {
                   ...projection,
                   valuations,
@@ -238,12 +236,48 @@ export const portfolioView = internalQuery({
         case "assetClassDetail": {
           if (!args.assetClass)
             throw new Error("Asset class detail requires assetClass");
-          const projection = active
-            ? (
-                visible ??
-                (await assetClassProjection(ctx, active, args.assetClass))
-              ).projection
-            : emptyProjection();
+          const model = active
+            ? (visible ??
+              (await assetClassProjection(ctx, active, args.assetClass)))
+            : null;
+          const projection = model?.projection ?? emptyProjection();
+          if (model && args.timelinePolicy === "legacySpot") {
+            const facts = model.history.filter(
+              (doc) => doc.assetClass === args.assetClass,
+            );
+            const declarations = facts
+              .filter((doc) => doc.kind === "source_snapshot")
+              .map(decodeSourceSnapshot);
+            const asset = projection.assetClasses.find(
+              (asset) => asset.assetClass === args.assetClass,
+            );
+            if (asset && declarations.length) {
+              const holdings = eligibleSnapshots(
+                facts
+                  .filter((doc) => doc.kind === "holding")
+                  .map(decodePortfolioHolding),
+              );
+              const points = new Map(
+                asset.timeline.map((point) => [point.snapshotDate, point]),
+              );
+              const rate =
+                quote.status === "unavailable" ? undefined : Number(quote.rate);
+              visitDeclaredHoldings(
+                holdings,
+                declarations,
+                archived,
+                (date, rows) => {
+                  const point = points.get(date);
+                  if (!point) return;
+
+                  // Keep one unrounded pair per date for the asset chart and XIRR.
+                  const { invested, current } = legacyTotals(rows, rate);
+                  point.displayAmounts = [["INR", invested, current]];
+                },
+              );
+            }
+          }
+
           const detail = valuePortfolioPublication(named(projection), quote, {
             view: "assetClassDetail",
             assetClass: args.assetClass,
@@ -296,24 +330,7 @@ function legacyOverview(
     throw new Error("USD/INR exchange rate is unavailable");
 
   function point(snapshotDate: string, rows: LegacyAmount[]) {
-    let invested = 0;
-    let current = 0;
-    let profit = 0;
-
-    // SQL converts each holding before summing in display order. Aggregating
-    // by currency first can move half-paise values across a rounding boundary.
-    for (const row of rows) {
-      if (rate === undefined && row.currency === "USD")
-        throw new Error("USD/INR exchange rate is unavailable");
-      const multiplier =
-        row.currency === "INR" ? 1 : row.currency === "USD" ? (rate ?? 0) : 0;
-      const cost = Number(row.investedAmount);
-      const value = Number(row.currentValue);
-      invested += cost * multiplier;
-      current += value * multiplier;
-      profit += Number(row.pnlAmount ?? value - cost) * multiplier;
-    }
-
+    const { invested, current, profit } = legacyTotals(rows, rate);
     return {
       snapshotDate,
       investedAmount: Math.round(invested * 100) / 100,
@@ -343,23 +360,9 @@ function legacyOverview(
     }
   }
 
-  if (firstDeclaration) {
-    const visibleDates = new Set(
-      [...holdings, ...declarations]
-        .filter((fact) => !archived.has(fact.accountKey))
-        .map((fact) => fact.snapshotDate),
-    );
-    holdingsTimeline(holdings, declarations, [], archived, (date, current) => {
-      if (date >= firstDeclaration && visibleDates.has(date))
-        byDate.set(
-          date,
-          point(
-            date,
-            current.map((fact) => fact.row),
-          ),
-        );
-    });
-  }
+  visitDeclaredHoldings(holdings, declarations, archived, (date, rows) => {
+    byDate.set(date, point(date, rows));
+  });
 
   // A persisted valuation overrides selected holdings on its reporting date.
   for (const valuation of projection.valuations)
@@ -392,4 +395,59 @@ interface LegacyAmount {
   investedAmount: number | string;
   currentValue: number | string;
   pnlAmount?: number | string;
+}
+
+function legacyTotals(rows: LegacyAmount[], rate: number | undefined) {
+  let invested = 0;
+  let current = 0;
+  let profit = 0;
+
+  // SQL converts each holding before summing in display order. Aggregating
+  // by currency first can move half-paise values across a rounding boundary.
+  for (const row of rows) {
+    if (rate === undefined && row.currency === "USD")
+      throw new Error("USD/INR exchange rate is unavailable");
+    const multiplier =
+      row.currency === "INR" ? 1 : row.currency === "USD" ? (rate ?? 0) : 0;
+    const cost = Number(row.investedAmount);
+    const value = Number(row.currentValue);
+    invested += cost * multiplier;
+    current += value * multiplier;
+    profit += Number(row.pnlAmount ?? value - cost) * multiplier;
+  }
+
+  return { invested, current, profit };
+}
+
+function visitDeclaredHoldings(
+  holdings: HoldingFact[],
+  declarations: SourceSnapshotFact[],
+  archived: ReadonlySet<string>,
+  visit: (date: string, rows: LegacyAmount[]) => void,
+) {
+  const first = firstVisibleDeclaration(declarations, archived);
+  if (!first) return;
+
+  const visibleDates = new Set(
+    [...holdings, ...declarations]
+      .filter((fact) => !archived.has(fact.accountKey))
+      .map((fact) => fact.snapshotDate),
+  );
+  holdingsTimeline(holdings, declarations, [], archived, (date, current) => {
+    if (date >= first && visibleDates.has(date))
+      visit(
+        date,
+        current.map((fact) => fact.row),
+      );
+  });
+}
+
+function firstVisibleDeclaration(
+  declarations: SourceSnapshotFact[],
+  archived: ReadonlySet<string>,
+) {
+  return declarations
+    .filter((fact) => !archived.has(fact.accountKey))
+    .map((fact) => fact.snapshotDate)
+    .sort()[0];
 }
