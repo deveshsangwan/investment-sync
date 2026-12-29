@@ -6,6 +6,7 @@ const {
   CREATED_AT,
   appendCommittedBatch,
   holding,
+  sourceDeclaration,
 } = require("./rollback-fixtures.cjs");
 const {
   buildReverseReplayPlan,
@@ -661,31 +662,6 @@ test("rejects crossed ownership and publication attempts still in flight", () =>
   });
 });
 
-test("requires restored downloads for a new source file that remains available", () => {
-  const fixture = createRollbackFixture();
-  const file = fixture.targetSnapshot.tables.sourceFiles[1];
-  file.status = "available";
-  file.expiresAt = Date.parse("2026-01-05T00:00:00Z");
-  assert.throws(() => buildReverseReplayPlan(fixture), {
-    code: "available_source_file_not_restored",
-  });
-  fixture.targetSnapshot.reverseStorageMappings = [
-    {
-      batchId: file.batchId,
-      storagePath: "synthetic/restored.csv",
-      contentHash: file.contentHash,
-      sizeBytes: file.sizeBytes,
-    },
-  ];
-  const plan = buildReverseReplayPlan(fixture);
-  assert.equal(
-    plan.tables.import_batches.find(
-      (row) => row.original_file_name === "batch-second.csv",
-    ).storage_path,
-    "synthetic/restored.csv",
-  );
-});
-
 test("validates native archival row mappings without treating archive records as SQL identities", () => {
   const fixture = createRollbackFixture();
   const source = fixture.sourceSnapshot.tables.import_rows[0];
@@ -711,8 +687,8 @@ test("validates native archival row mappings without treating archive records as
   });
 });
 
-test("requires restored bytes for actual native stored and delete_failed source files", () => {
-  for (const status of ["stored", "delete_failed"]) {
+for (const status of ["stored", "delete_failed", "available"]) {
+  test(`requires restored bytes for ${status} source files`, () => {
     const fixture = createRollbackFixture();
     const file = fixture.targetSnapshot.tables.sourceFiles[1];
     file.status = status;
@@ -734,8 +710,8 @@ test("requires restored bytes for actual native stored and delete_failed source 
       ).storage_path,
       "synthetic/native-restored.csv",
     );
-  }
-});
+  });
+}
 
 test("requires the same immutable normalized source rows and valid published receipts", () => {
   const changed = createRollbackFixture();
@@ -766,12 +742,6 @@ test("decimal scaling follows Postgres half-up precision without a floating poin
   assert.throws(() => scaled("1000000000000000000000000", 4), {
     code: "numeric_capacity_exceeded",
   });
-});
-
-test("retains archived microsecond timestamps and exact persisted decimal strings", () => {
-  const fixture = createRollbackFixture();
-  const normalized = normalizeSqlTables(fixture.sourceSnapshot.tables);
-  assert.equal(normalized.users[0].created_at, CREATED_AT);
 });
 
 test("accepts actual Convex fractional-millisecond creation times at Postgres microsecond precision", () => {
@@ -1045,28 +1015,6 @@ test("restores the first source ISIN for a newly created global instrument", () 
   );
 });
 
-function sourceDeclaration() {
-  return {
-    kind: "source_snapshot",
-    sourceType: "manual_snapshot",
-    sourceDate: "2026-01-04",
-    accountName: "Synthetic broker",
-    provider: "Synthetic",
-    assetClass: "us_stock",
-    currency: "USD",
-    sourceGroup: "",
-    completeness: "complete",
-    metadata: { evidence: "generated-complete-report" },
-    source: {
-      group: "",
-      completeness: "complete",
-      granularity: "instrument",
-      priority: 0,
-    },
-    numericProvenance: {},
-  };
-}
-
 test("replays instrument-free complete snapshots with exact scope and provenance without changing instruments", () => {
   const fixture = createRollbackFixture();
   const before = buildReverseReplayPlan(fixture);
@@ -1291,11 +1239,17 @@ test("current declarations cannot override committed observation sequence", () =
   });
 });
 
-for (const granularity of ["portfolio", "asset_class"]) {
-  test(`rejects complete declaration granularity ${granularity} before reverse replay`, () => {
+for (const [name, granularity, numericProvenance] of [
+  ["portfolio granularity", "portfolio", {}],
+  ["asset class granularity", "asset_class", {}],
+  ["invalid numeric provenance", "instrument", { unknown: "invalid-tag" }],
+]) {
+  test(`rejects ${name} on a complete declaration before reverse replay`, () => {
     const fixture = createRollbackFixture();
     const row = sourceDeclaration();
     row.source.granularity = granularity;
+    row.numericProvenance = numericProvenance;
+
     appendCommittedBatch(
       fixture.targetSnapshot,
       "invalid-declaration",
@@ -1310,24 +1264,6 @@ for (const granularity of ["portfolio", "asset_class"]) {
     });
   });
 }
-
-test("rejects invalid numeric provenance on a complete declaration before reverse replay", () => {
-  const fixture = createRollbackFixture();
-  const row = sourceDeclaration();
-  row.numericProvenance = { unknown: "invalid-tag" };
-  appendCommittedBatch(
-    fixture.targetSnapshot,
-    "invalid-declaration",
-    "household-old",
-    "user-old",
-    3,
-    [row],
-    Date.parse("2026-01-04T00:00:00Z"),
-  );
-  assert.throws(() => buildReverseReplayPlan(fixture), {
-    code: "invalid_source_snapshot",
-  });
-});
 
 test("reverse replay preserves current archive and restore flags for new and migrated accounts", () => {
   for (const isArchived of [true, false]) {

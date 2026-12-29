@@ -134,7 +134,17 @@ async function waitForBatch(client, batchId, status) {
   throw new Error(`Synthetic import timed out awaiting ${status}`);
 }
 
-async function prepareDatabase(repositoryRoot, environment, source) {
+async function runDrizzleMigration(sql, file) {
+  const statements = fs
+    .readFileSync(file, "utf8")
+    .split("--> statement-breakpoint");
+  await sql.begin(async (transaction) => {
+    for (const statement of statements)
+      if (statement.trim()) await transaction.unsafe(statement);
+  });
+}
+
+async function prepareDatabase(repositoryRoot, environment, source, mode) {
   const requireDatabase = createRequire(
     path.join(repositoryRoot, "packages/db/package.json"),
   );
@@ -149,12 +159,20 @@ async function prepareDatabase(repositoryRoot, environment, source) {
     const existing =
       await admin`select 1 from pg_database where datname = ${databaseName}`;
     created = existing.length === 0;
+    if (created && mode === "semantic")
+      throw new Error("Semantic verification requires an existing database");
+
     if (created) await admin.unsafe(`create database "${databaseName}"`);
   } finally {
     await admin.end();
   }
 
-  const sql = postgres(database.toString(), { max: 1, onnotice: () => {} });
+  const sql = postgres(database.toString(), {
+    max: 1,
+    onnotice: () => {},
+    connection:
+      mode === "semantic" ? { default_transaction_read_only: "on" } : {},
+  });
   try {
     if (created) {
       const directory = path.join(repositoryRoot, "packages/db/drizzle");
@@ -162,13 +180,7 @@ async function prepareDatabase(repositoryRoot, environment, source) {
         .readdirSync(directory)
         .filter((name) => /^\d.*\.sql$/.test(name))
         .sort()) {
-        const statements = fs
-          .readFileSync(path.join(directory, file), "utf8")
-          .split("--> statement-breakpoint");
-        await sql.begin(async (transaction) => {
-          for (const statement of statements)
-            if (statement.trim()) await transaction.unsafe(statement);
-        });
+        await runDrizzleMigration(sql, path.join(directory, file));
       }
       await sql.begin(async (transaction) => {
         for (const table of Object.keys(TABLE_COLUMNS)) {
@@ -227,7 +239,6 @@ async function exercisePublicCommits(context) {
   );
   const bytes = generatedCsv();
   let upload;
-  let newIdentity;
 
   try {
     setMigrationFreeze(root, environmentPath, environment, false);
@@ -246,7 +257,7 @@ async function exercisePublicCommits(context) {
       "Provisioning generated identity, uploading and parsing generated CSV, then committing through public API",
     );
     await fresh.mutation("users:ensureCurrent", {});
-    newIdentity = await fresh.query("users:current", {});
+    const newIdentity = await fresh.query("users:current", {});
     writeArtifact(runId, "new-identity.json", newIdentity);
     upload = await fresh.mutation("imports:createUpload", {
       fileName: "generated-rollback-stock.csv",
@@ -273,12 +284,7 @@ async function exercisePublicCommits(context) {
     setMigrationFreeze(root, environmentPath, environment, true);
   }
 
-  return {
-    expiredBatchId: pending._id,
-    newBatchId: upload.batchId,
-    newIdentity,
-    bytes,
-  };
+  return { newBatchId: upload.batchId, bytes };
 }
 
 function generatedCsv() {
@@ -310,7 +316,7 @@ async function verifySemanticViews(
   const { collectLegacyViews } = require("./legacy-views.ts");
   const { drizzle } = requireDatabase("drizzle-orm/postgres-js");
   const schema = require("../../packages/db/src/schema.ts");
-  const { semantic, compare } = require("./reconcile.cjs");
+  const { semantic, compare, frozenQuote } = require("./reconcile.cjs");
   const db = drizzle(sql, { schema });
   const legacyViews = await db.transaction(
     (transaction) =>
@@ -322,24 +328,7 @@ async function verifySemanticViews(
       ),
     { isolationLevel: "repeatable read", accessMode: "read only" },
   );
-  const rate = plan.tables.currency_rates.find(
-    (row) =>
-      row.base === "USD" &&
-      row.quote === "INR" &&
-      row.provider === "frankfurter",
-  );
-  const age = rate
-    ? Date.parse(evaluationTime) - Date.parse(rate.fetched_at)
-    : Infinity;
-  const quote =
-    age >= 7 * 86400000
-      ? { status: "unavailable" }
-      : {
-          status: age >= 6 * 3600000 ? "stale" : "fresh",
-          rate: rate.rate,
-          fetchedAt: new Date(rate.fetched_at).toISOString(),
-          provider: "frankfurter",
-        };
+  const quote = frozenQuote({ tables: plan.tables, evaluationTime });
   const findings = [];
   const actualViews = [];
   for (const legacy of legacyViews) {
@@ -359,6 +348,7 @@ async function verifySemanticViews(
           runKey,
           targetHouseholdId: household._id,
           quote,
+          timelinePolicy: "legacySpot",
           ...args,
         }),
       );
@@ -489,6 +479,7 @@ async function main() {
     root,
     { DATABASE_URL: databaseUrl.toString() },
     source,
+    mode,
   );
 
   try {
@@ -602,9 +593,8 @@ async function main() {
     assert.equal(plan.newCommittedBatches.length, 2);
     assert.equal(plan.counts.users, initial.counts.users + 1);
     assert.equal(plan.counts.households, initial.counts.households + 1);
-    if (mode === "semantic") {
-      assert.equal(digest(await readSqlTables(sql)), plan.replayDigest);
-      const semanticReceipt = await verifySemanticViews(
+    const verifyViews = async () => {
+      const receipt = await verifySemanticViews(
         sql,
         plan,
         target,
@@ -612,12 +602,18 @@ async function main() {
         runKey,
         source.evaluationTime,
       );
-      writeArtifact(runId, "semantic-receipt.json", semanticReceipt);
+      writeArtifact(runId, "semantic-receipt.json", receipt);
       assert.equal(
-        semanticReceipt.unexplainedDifferences,
+        receipt.unexplainedDifferences,
         0,
         "Independent old SQL and native read-model comparison failed",
       );
+      return receipt;
+    };
+
+    if (mode === "semantic") {
+      assert.equal(digest(await readSqlTables(sql)), plan.replayDigest);
+      await verifyViews();
       console.log(
         "Independent SQL and native portfolio views match for every household, holding UUID, and asset class",
       );
@@ -629,20 +625,7 @@ async function main() {
     assert.equal(fullSqlDigest, plan.replayDigest);
     const repeated = await applyReverseReplay(sql, plan);
     assert.equal(repeated.alreadyApplied, true);
-    const semanticReceipt = await verifySemanticViews(
-      sql,
-      plan,
-      target,
-      connection,
-      runKey,
-      source.evaluationTime,
-    );
-    writeArtifact(runId, "semantic-receipt.json", semanticReceipt);
-    assert.equal(
-      semanticReceipt.unexplainedDifferences,
-      0,
-      "Independent old SQL and native read-model comparison failed",
-    );
+    const semanticReceipt = await verifyViews();
     writeArtifact(runId, "rollback-receipt.json", {
       schemaVersion: 1,
       sourceKind: "synthetic",
@@ -690,4 +673,10 @@ if (require.main === module)
     process.exitCode = 1;
   });
 
-module.exports = { portableTarget, requireLocalRehearsal };
+module.exports = {
+  prepareDatabase,
+  portableTarget,
+  requireLocalRehearsal,
+  runDrizzleMigration,
+  verifySemanticViews,
+};
