@@ -750,12 +750,12 @@ test("production CLI rejects malformed packets before connecting and keeps valid
   }
 });
 
-test("a missing continuation cursor cannot certify an empty inventory", async () => {
+test("a missing continuation cursor cannot certify a partial export", async () => {
   await assert.rejects(
     exportTarget(
       {
         invoke: async () => ({
-          pageJson: "[]",
+          pageJson: JSON.stringify([{ _id: "first-row" }]),
           isDone: false,
           continueCursor: null,
         }),
