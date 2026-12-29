@@ -294,3 +294,119 @@ it("counts only reported asset profit in the SQL view and keeps the live fallbac
     summary: { pnlAmount: 0, pnlPercent: 0 },
   });
 });
+
+it.each([
+  {
+    invested: "100",
+    current: "101.14",
+    profit: "1.14",
+    legacy: { currentValue: 8318.77, pnlAmount: 93.76 },
+    live: { currentValue: 8318.77, pnlAmount: 93.77 },
+  },
+  {
+    invested: "1",
+    current: "1.14",
+    profit: "0.14",
+    legacy: { currentValue: 93.76, pnlAmount: 11.52 },
+    live: { currentValue: 93.77, pnlAmount: 11.52 },
+  },
+])(
+  "uses SQL multiplication for the frozen USD holding worth $current",
+  async ({ invested, current, profit, legacy, live }) => {
+    const tables = fixtures();
+    tables.portfolio_valuations = [];
+    tables.transactions = [];
+    for (const row of [
+      ...tables.instruments,
+      ...tables.accounts,
+      ...tables.holding_snapshots,
+    ])
+      row.currency = "USD";
+    Object.assign(first(tables.holding_snapshots), {
+      invested_amount: invested,
+      current_value: current,
+      pnl_amount: profit,
+    });
+    const t = await migrate(tables);
+    const read = async (
+      view: "overview" | "assetClassDetail",
+      timelinePolicy?: "legacySpot",
+    ) =>
+      parseJson(
+        await t.query(internal.migrationViews.portfolioView, {
+          runKey,
+          legacyHouseholdId: uuid(11),
+          view,
+          assetClass: "indian_stock",
+          timelinePolicy,
+          quote: {
+            status: "fresh",
+            provider: "frankfurter",
+            rate: "82.25",
+            fetchedAt: evaluationTime,
+          },
+        }),
+      );
+    expect(await read("assetClassDetail", "legacySpot")).toMatchObject({
+      summary: legacy,
+    });
+    expect(await read("assetClassDetail")).toMatchObject({ summary: live });
+    expect(await read("overview", "legacySpot")).toMatchObject({
+      summary: { currentValue: legacy.currentValue },
+      timeline: [{ currentValue: legacy.currentValue }],
+    });
+    expect(await read("overview")).toHaveProperty(
+      "summary.currentValue",
+      live.currentValue,
+    );
+  },
+);
+
+it("converts each USD position before summing the SQL asset class", async () => {
+  const tables = fixtures();
+  tables.portfolio_valuations = [];
+  tables.transactions = [];
+  for (const row of [
+    ...tables.instruments,
+    ...tables.accounts,
+    ...tables.holding_snapshots,
+  ])
+    row.currency = "USD";
+  first(tables.holding_snapshots).current_value = "283.93";
+  tables.instruments.push({
+    ...first(tables.instruments),
+    id: uuid(41),
+    symbol: "BETA",
+    name: "Fake Beta",
+    isin: null,
+  });
+  tables.holding_snapshots.push({
+    ...first(tables.holding_snapshots),
+    id: uuid(73),
+    instrument_id: uuid(41),
+    import_batch_id: null,
+    current_value: "600.82",
+  });
+  const t = await migrate(tables);
+  const read = async (timelinePolicy?: "legacySpot") =>
+    parseJson(
+      await t.query(internal.migrationViews.portfolioView, {
+        runKey,
+        legacyHouseholdId: uuid(11),
+        view: "assetClassDetail",
+        assetClass: "indian_stock",
+        timelinePolicy,
+        quote: {
+          status: "fresh",
+          provider: "frankfurter",
+          rate: "87.9",
+          fetchedAt: evaluationTime,
+        },
+      }),
+    );
+  expect(await read("legacySpot")).toHaveProperty(
+    "summary.currentValue",
+    77769.53,
+  );
+  expect(await read()).toHaveProperty("summary.currentValue", 77769.52);
+});

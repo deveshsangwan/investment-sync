@@ -104,6 +104,7 @@ export const portfolioView = internalQuery({
     const visible = active
       ? await archivedProjection(ctx, active, accounts)
       : null;
+    const quote = { ...args.quote, timelinePolicy: args.timelinePolicy };
     const named = (projection: PortfolioProjection) =>
       applyAccountNames(projection, accounts);
 
@@ -170,7 +171,7 @@ export const portfolioView = internalQuery({
             return JSON.stringify(
               legacyOverview(
                 legacyProjection,
-                args.quote,
+                quote,
                 eligibleSnapshots(observations),
                 declarations,
                 archived,
@@ -193,7 +194,7 @@ export const portfolioView = internalQuery({
           return JSON.stringify(
             valuePortfolioPublication(
               projection,
-              { ...args.quote, historicalRates },
+              { ...quote, historicalRates },
               { view: "overview" },
             ),
           );
@@ -203,7 +204,7 @@ export const portfolioView = internalQuery({
             ? (visible ?? (await positionsProjection(ctx, active))).projection
             : emptyProjection();
           return JSON.stringify(
-            valuePortfolioPublication(named(projection), args.quote, {
+            valuePortfolioPublication(named(projection), quote, {
               view: "positions",
             }),
           );
@@ -227,7 +228,7 @@ export const portfolioView = internalQuery({
               : null;
           return JSON.stringify(
             model
-              ? valuePortfolioPublication(named(model.projection), args.quote, {
+              ? valuePortfolioPublication(named(model.projection), quote, {
                   view: "holdingDetail",
                   positionKey: model.positionKey,
                 })
@@ -243,30 +244,10 @@ export const portfolioView = internalQuery({
                 (await assetClassProjection(ctx, active, args.assetClass))
               ).projection
             : emptyProjection();
-          const detail = valuePortfolioPublication(
-            named(projection),
-            args.quote,
-            {
-              view: "assetClassDetail",
-              assetClass: args.assetClass,
-            },
-          );
-          if (args.timelinePolicy === "legacySpot") {
-            // SQL counts only reported profit here. Live summaries also
-            // infer missing profit from the holding's cost and value.
-            let profit = 0;
-            let invested = 0;
-            for (const holding of detail.holdings) {
-              profit += holding.pnlAmountInInr ?? 0;
-              invested += holding.investedAmountInInr;
-            }
-            detail.summary.pnlAmount = Math.round(profit * 100) / 100;
-            detail.summary.pnlPercent =
-              invested === 0
-                ? 0
-                : Math.round((profit / invested) * 100 * 100) / 100;
-          }
-
+          const detail = valuePortfolioPublication(named(projection), quote, {
+            view: "assetClassDetail",
+            assetClass: args.assetClass,
+          });
           return JSON.stringify(detail);
         }
       }

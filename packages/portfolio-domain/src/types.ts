@@ -183,4 +183,7 @@ export type ValuationQuote = (
       fetchedAt: string;
       provider: "frankfurter";
     }
-) & { historicalRates?: Record<string, HistoricalUsdInrRate> };
+) & {
+  historicalRates?: Record<string, HistoricalUsdInrRate>;
+  timelinePolicy?: "legacySpot";
+};
