@@ -20,9 +20,7 @@ export async function requireCurrentMembership(ctx: QueryCtx) {
     throw new ConvexError({ code: "USER_NOT_PROVISIONED" });
   }
 
-  const { membership, household } = await requireUserMembership(ctx, user);
-
-  return { identity, user, membership, household };
+  return { identity, user, ...(await requireUserMembership(ctx, user)) };
 }
 
 export async function requireOwner(ctx: QueryCtx) {
