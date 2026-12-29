@@ -2,7 +2,7 @@ export {
   buildPortfolioPublication,
   previewHoldingChanges,
 } from "./publication";
-export { timelinePoint, valuePortfolioPublication } from "./valuation";
+export { valuePortfolioPublication } from "./valuation";
 export { canonicalDecimal, decimalToDisplayNumber } from "./numeric";
 export {
   accountKey,
@@ -27,4 +27,8 @@ export {
 } from "./errors";
 export type { PublicError, PublicErrorCode } from "./errors";
 
-export { holdingsTimeline, eligibleSnapshots } from "./sourceSnapshots";
+export {
+  holdingsTimeline,
+  eligibleSnapshots,
+  snapshotTimeline,
+} from "./sourceSnapshots";

@@ -607,7 +607,7 @@ function convertedTotals(totals: NativeTotal[], rate?: number) {
   );
 }
 
-export function timelinePoint(
+function timelinePoint(
   point: NativeTimelinePoint,
   rate: number | undefined,
   hasPnl: boolean,

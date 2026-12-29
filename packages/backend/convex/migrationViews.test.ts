@@ -144,7 +144,7 @@ it("uses persisted valuation amounts in the SQL timeline even when holding obser
     valuation_date: historicalRate.date,
     current_value: "20",
     invested_amount: "10",
-    pnl_amount: "10",
+    pnl_amount: "7",
   });
   const t = await migrate(tables);
   const json = await t.query(internal.migrationViews.portfolioView, {
@@ -165,8 +165,64 @@ it("uses persisted valuation amounts in the SQL timeline even when holding obser
         snapshotDate: historicalRate.date,
         currentValue: 1700,
         investedAmount: 850,
+        pnlAmount: 595,
       },
       { snapshotDate: "2025-05-01", currentValue: 150 },
+    ],
+  });
+});
+
+it("counts only the observations on each pre-declaration date, then carries holdings into the current summary", async () => {
+  const tables = fixtures();
+  tables.portfolio_valuations = [];
+  tables.accounts.push({
+    ...first(tables.accounts),
+    id: uuid(33),
+    name: "Second account",
+  });
+  const holding = first(tables.holding_snapshots);
+  tables.holding_snapshots.push(
+    {
+      ...holding,
+      id: uuid(73),
+      snapshot_date: "2025-03-01",
+      invested_amount: "90",
+      current_value: "100",
+      import_batch_id: null,
+    },
+    {
+      ...holding,
+      id: uuid(74),
+      snapshot_date: "2025-04-01",
+      account_id: uuid(33),
+      invested_amount: "50",
+      current_value: "60",
+      import_batch_id: null,
+    },
+  );
+  const t = await migrate(tables);
+  const read = async (timelinePolicy?: "legacySpot") =>
+    parseJson(
+      await t.query(internal.migrationViews.portfolioView, {
+        runKey,
+        legacyHouseholdId: uuid(11),
+        view: "overview",
+        quote,
+        timelinePolicy,
+      }),
+    );
+
+  expect(await read()).toHaveProperty("timeline.1.currentValue", 160);
+  expect(await read("legacySpot")).toMatchObject({
+    timeline: [
+      { snapshotDate: "2025-03-01", currentValue: 100, investedAmount: 90 },
+      { snapshotDate: "2025-04-01", currentValue: 60, investedAmount: 50 },
+      {
+        snapshotDate: "2025-05-01",
+        currentValue: 210,
+        investedAmount: 150,
+        pnlAmount: 60,
+      },
     ],
   });
 });

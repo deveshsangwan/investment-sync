@@ -1,6 +1,7 @@
 import {
   valuePortfolioPublication,
-  timelinePoint,
+  eligibleSnapshots,
+  snapshotTimeline,
   type PortfolioProjection,
   type NativeTimelinePoint,
   type ValuationQuote,
@@ -11,8 +12,11 @@ import {
   archivedProjection,
   applyAccountNames,
 } from "./model/accountVisibility";
-import { decodeSourceSnapshot } from "./model/readEncoding";
-import { portfolioLimits, capacityError } from "./model/portfolioLimits";
+import {
+  decodeSourceSnapshot,
+  decodePortfolioHolding,
+} from "./model/readEncoding";
+
 import { readHistoricalRates } from "./model/currencyRates";
 import { internalQuery } from "./_generated/server";
 import {
@@ -24,6 +28,7 @@ import {
   assetClassProjection,
   emptyProjection,
   holdingDetailProjection,
+  historyByKind,
   overviewProjection,
   positionsProjection,
   resolvePositionKey,
@@ -106,25 +111,42 @@ export const portfolioView = internalQuery({
               : emptyProjection(),
           );
           if (args.timelinePolicy === "legacySpot") {
-            const declarations =
-              version && projection.valuations.length && projection.asOfDate
-                ? await ctx.db
-                    .query("portfolioHistoryFacts")
-                    .withIndex("by_versionId_and_kind_and_key", (q) =>
-                      q
-                        .eq("versionId", version._id)
-                        .eq("kind", "source_snapshot"),
-                    )
-                    .take(portfolioLimits.historyFacts + 1)
-                : [];
-            if (declarations.length > portfolioLimits.historyFacts)
-              capacityError("Declaration history exceeds migration capacity");
+            const archived = new Set(
+              accounts
+                .filter((account) => account.isArchived)
+                .map((account) => account.key),
+            );
+            const declarations = version
+              ? (await historyByKind(ctx, version._id, "source_snapshot")).map(
+                  decodeSourceSnapshot,
+                )
+              : [];
             const firstDeclaration = declarations
-              .map((row) => decodeSourceSnapshot(row).snapshotDate)
+              .filter((fact) => !archived.has(fact.accountKey))
+              .map((fact) => fact.snapshotDate)
               .sort()[0];
 
+            // Before complete declarations SQL grouped only the observations
+            // made that day. The live holdings chart always carries forward.
+            const observations =
+              version && !projection.valuations.length
+                ? (await historyByKind(ctx, version._id, "holding"))
+                    .map(decodePortfolioHolding)
+                    .filter(
+                      (fact) =>
+                        !archived.has(fact.accountKey) &&
+                        (!firstDeclaration ||
+                          fact.snapshotDate < firstDeclaration),
+                    )
+                : [];
+            const reported = snapshotTimeline(eligibleSnapshots(observations));
             return JSON.stringify(
-              legacyOverview(projection, args.quote, firstDeclaration),
+              legacyOverview(
+                projection,
+                args.quote,
+                reported,
+                firstDeclaration,
+              ),
             );
           }
 
@@ -217,6 +239,7 @@ export const portfolioView = internalQuery({
 function legacyOverview(
   projection: PortfolioProjection,
   quote: ValuationQuote,
+  reported: NativeTimelinePoint[],
   firstDeclaration?: string,
 ) {
   const overview = valuePortfolioPublication(
@@ -225,14 +248,45 @@ function legacyOverview(
     { view: "overview" },
   );
   const rate = quote.status === "unavailable" ? undefined : Number(quote.rate);
-  const timeline = legacyPoints(projection, firstDeclaration).map((point) => {
-    if (
-      rate === undefined &&
-      point.totals.some((total) => total.currency === "USD")
-    )
-      throw new Error("USD/INR exchange rate is unavailable");
-    return timelinePoint(point, rate, projection.hasExplicitValuations);
-  });
+  const timeline = legacyPoints(projection, reported, firstDeclaration).map(
+    (point) => {
+      let invested = 0,
+        current = 0,
+        profit = 0;
+      const rows =
+        point.displayAmounts?.map(
+          ([currency, investedAmount, currentValue]) => ({
+            currency,
+            investedAmount,
+            currentValue,
+            pnlAmount: 0,
+          }),
+        ) ?? point.totals;
+
+      for (const total of rows) {
+        if (rate === undefined && total.currency === "USD")
+          throw new Error("USD/INR exchange rate is unavailable");
+        const multiplier =
+          total.currency === "INR"
+            ? 1
+            : total.currency === "USD"
+              ? (rate ?? 0)
+              : 0;
+        invested += Number(total.investedAmount) * multiplier;
+        current += Number(total.currentValue) * multiplier;
+        profit += Number(total.pnlAmount) * multiplier;
+      }
+      return {
+        snapshotDate: point.snapshotDate,
+        investedAmount: Math.round(invested * 100) / 100,
+        currentValue: Math.round(current * 100) / 100,
+        ...(projection.valuations.length
+          ? { pnlAmount: Math.round(profit * 100) / 100 }
+          : {}),
+        currency: "INR" as const,
+      };
+    },
+  );
   const { asOfDate, investedAmount, currentValue, pnlAmount } =
     overview.summary;
   const last = timeline.at(-1);
@@ -251,11 +305,10 @@ function legacyOverview(
 
 function legacyPoints(
   projection: PortfolioProjection,
+  reported: NativeTimelinePoint[],
   firstDeclaration?: string,
 ) {
-  if (!projection.valuations.length) return projection.timeline;
-
-  const byDate = new Map<string, NativeTimelinePoint>();
+  const byDate = new Map(reported.map((point) => [point.snapshotDate, point]));
   for (const {
     valuationDate,
     currency,
