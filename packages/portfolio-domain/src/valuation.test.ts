@@ -71,6 +71,28 @@ function positionKey(value: PortfolioProjection, symbol: string) {
   return position.positionKey;
 }
 
+function withUsdExit() {
+  const value = projection([
+    holding(),
+    holding({
+      symbol: "FOREIGN",
+      instrumentName: "FOREIGN",
+      currency: "USD",
+      assetClass: "us_stock",
+    }),
+  ]);
+  const withExit: PortfolioProjection = {
+    ...value,
+    positions: value.positions.map((position) =>
+      position.holding.row.currency === "USD"
+        ? { ...position, status: "exited" }
+        : position,
+    ),
+  };
+
+  return { value, withExit };
+}
+
 const quote = {
   status: "fresh",
   rate: "80",
@@ -149,7 +171,6 @@ describe("legacy snapshot chart arithmetic", () => {
       { symbol: "SMALL2", investedAmount: "1", currentValue: "1" },
     ].map(({ symbol, investedAmount, currentValue }) => {
       const row = holding({ instrumentName: symbol, symbol });
-      if (row.kind !== "holding") throw new Error("Expected test holding");
 
       return { ...row, investedAmount, currentValue };
     });
@@ -275,7 +296,6 @@ describe("legacy snapshot chart arithmetic", () => {
         symbol: `CHART${index}`,
         currency: amounts.currency,
       });
-      if (row.kind !== "holding") throw new Error("Expected test holding");
 
       return { ...row, ...amounts };
     });
@@ -416,22 +436,9 @@ describe("portfolio valuation view selection", () => {
   });
 
   it("does not require the exited USD position for overview with explicit INR valuations", () => {
-    const value = projection([
-      holding(),
-      holding({
-        symbol: "FOREIGN",
-        instrumentName: "FOREIGN",
-        currency: "USD",
-        assetClass: "us_stock",
-      }),
-    ]);
+    const { withExit: exited } = withUsdExit();
     const withExit: PortfolioProjection = {
-      ...value,
-      positions: value.positions.map((position) =>
-        position.holding.row.currency === "USD"
-          ? { ...position, status: "exited" }
-          : position,
-      ),
+      ...exited,
       hasExplicitValuations: true,
       valuations: [
         adaptLegacyRow({
@@ -443,7 +450,7 @@ describe("portfolio valuation view selection", () => {
           currentValue: 110,
           metadata: {},
         }),
-      ].flatMap((row) => (row.kind === "valuation" ? [row] : [])),
+      ],
       timeline: [
         {
           snapshotDate: "2024-01-01",
@@ -486,15 +493,7 @@ describe("portfolio valuation view selection", () => {
   });
 
   it("requires FX for the selected holding or any current portfolio holding", () => {
-    const value = projection([
-      holding(),
-      holding({
-        symbol: "FOREIGN",
-        instrumentName: "FOREIGN",
-        currency: "USD",
-        assetClass: "us_stock",
-      }),
-    ]);
+    const { value, withExit } = withUsdExit();
 
     expect(() =>
       valuePortfolioPublication(value, undefined, {
@@ -502,14 +501,6 @@ describe("portfolio valuation view selection", () => {
         positionKey: positionKey(value, "ALPHA"),
       }),
     ).toThrow("unavailable");
-    const withExit: PortfolioProjection = {
-      ...value,
-      positions: value.positions.map((position) =>
-        position.holding.row.currency === "USD"
-          ? { ...position, status: "exited" }
-          : position,
-      ),
-    };
     expect(
       valuePortfolioPublication(withExit, undefined, {
         view: "holdingDetail",
@@ -562,23 +553,7 @@ describe("portfolio valuation view selection", () => {
   });
 
   it("only requires exited USD holdings when their asset class is selected", () => {
-    const value = projection([
-      holding(),
-      holding({
-        symbol: "FOREIGN",
-        instrumentName: "FOREIGN",
-        currency: "USD",
-        assetClass: "us_stock",
-      }),
-    ]);
-    const withExit: PortfolioProjection = {
-      ...value,
-      positions: value.positions.map((position) =>
-        position.holding.row.currency === "USD"
-          ? { ...position, status: "exited" }
-          : position,
-      ),
-    };
+    const { withExit } = withUsdExit();
 
     expect(
       valuePortfolioPublication(withExit, undefined, {
@@ -620,6 +595,35 @@ describe("portfolio valuation view selection", () => {
 });
 
 describe("historical overview exchange rates", () => {
+  it("keeps the last holding observation when the workbook has a later valuation date", () => {
+    const portfolio = projection([
+      holding(),
+      adaptLegacyRow({
+        kind: "valuation",
+        sourceType: "investment_portfolio_xlsx",
+        currency: "INR",
+        valuationDate: "2025-02-01",
+        investedAmount: 900,
+        currentValue: 1000,
+        metadata: {},
+      }),
+    ]);
+    const overview = valuePortfolioPublication(portfolio, undefined, {
+      view: "overview",
+    });
+
+    expect(overview.summary.asOfDate).toBe("2025-01-01");
+    expect(
+      overview.timeline.map((point) => [
+        point.snapshotDate,
+        point.currentValue,
+      ]),
+    ).toEqual([
+      ["2025-01-01", 120],
+      ["2025-02-01", 120],
+    ]);
+  });
+
   const value = () =>
     projection([
       holding({ currency: "USD", sourceDate: "2024-01-01", currentValue: 100 }),
