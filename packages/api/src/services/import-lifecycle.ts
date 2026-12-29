@@ -27,6 +27,7 @@ import {
   toImportError,
   publicImportError,
 } from "./import-errors";
+import { findCommittedDuplicate, importChunks } from "./import-persistence";
 import type { MembershipContext } from "./membership";
 
 const IMPORT_TTL_MS = 30 * 24 * 60 * 60 * 1000;
@@ -99,12 +100,15 @@ export function uploadAndProcessImport(
 
     // Only a duplicate that is actually found marks the batch failed; a query
     // that errors leaves the batch alone, as it always has.
-    const duplicate = yield* findCommittedDuplicate(
-      ctx,
-      membership,
-      fileHash,
-      parsed.parserVersion,
+    const duplicate = yield* importEffect(() =>
+      findCommittedDuplicate(
+        ctx.db,
+        membership.householdId,
+        fileHash,
+        parsed.parserVersion,
+      ),
     );
+
     if (duplicate) {
       yield* Effect.fail(duplicateImportError()).pipe(
         failBatch({
@@ -119,12 +123,14 @@ export function uploadAndProcessImport(
     yield* ensureImportBucket(ctx).pipe(failBatch());
     yield* uploadSourceFile(ctx, storagePath, input).pipe(failBatch());
 
-    yield* writeParsedRows(ctx, membership, {
-      importBatchId,
-      storagePath,
-      parsed,
-      now,
-    }).pipe(
+    yield* importWriteEffect(() =>
+      writeParsedRowsInTransaction(ctx, membership, {
+        importBatchId,
+        storagePath,
+        parsed,
+        now,
+      }),
+    ).pipe(
       Effect.tapError((error) =>
         Effect.sync(() =>
           logger.error("Import Batch persistence failed", {
@@ -205,28 +211,6 @@ function createImportBatch(
   );
 }
 
-function findCommittedDuplicate(
-  ctx: ImportDependencies,
-  membership: MembershipContext,
-  fileHash: string,
-  parserVersion: string,
-) {
-  return importEffect(() =>
-    ctx.db
-      .select({ id: importBatches.id })
-      .from(importBatches)
-      .where(
-        and(
-          eq(importBatches.householdId, membership.householdId),
-          eq(importBatches.fileHash, fileHash),
-          eq(importBatches.parserVersion, parserVersion),
-          eq(importBatches.status, "committed"),
-        ),
-      )
-      .limit(1),
-  ).pipe(Effect.map(([duplicate]) => duplicate));
-}
-
 function uploadSourceFile(
   ctx: ImportDependencies,
   storagePath: string,
@@ -253,21 +237,6 @@ function uploadSourceFile(
   );
 }
 
-function writeParsedRows(
-  ctx: ImportDependencies,
-  membership: MembershipContext,
-  args: {
-    importBatchId: string;
-    storagePath: string;
-    parsed: ReturnType<typeof parseAndValidateImport>;
-    now: Date;
-  },
-) {
-  return importWriteEffect(() =>
-    writeParsedRowsInTransaction(ctx, membership, args),
-  );
-}
-
 /**
  * Stays Promise-shaped: Drizzle's transaction rolls back when the callback
  * throws, and that is what guards the parsed transition. Running Effects inside
@@ -289,8 +258,6 @@ async function writeParsedRowsInTransaction(
     now: Date;
   },
 ) {
-  assertSourceWritesAllowed();
-
   await ctx.db
     .update(importBatches)
     .set({
@@ -311,15 +278,17 @@ async function writeParsedRowsInTransaction(
   assertSourceWritesAllowed();
 
   await ctx.db.transaction(async (tx) => {
-    assertSourceWritesAllowed();
+    const values = parsed.rows.map((row, index) => ({
+      importBatchId,
+      rowNumber: index + 1,
+      normalizedPayload: row,
+    }));
 
-    await tx.insert(importRows).values(
-      parsed.rows.map((row, index) => ({
-        importBatchId,
-        rowNumber: index + 1,
-        normalizedPayload: row,
-      })),
-    );
+    for (const chunk of importChunks(values)) {
+      assertSourceWritesAllowed();
+
+      await tx.insert(importRows).values(chunk);
+    }
 
     assertSourceWritesAllowed();
 
@@ -497,11 +466,7 @@ function validateImportInput(input: ImportFileInput) {
     : Effect.void;
 }
 
-function parseAndValidateImport(input: {
-  fileName: string;
-  mimeType?: string;
-  content: Buffer;
-}) {
+function parseAndValidateImport(input: ImportFileInput) {
   let parsed: ReturnType<typeof parseImportFile>;
   try {
     parsed = parseImportFile(input);
