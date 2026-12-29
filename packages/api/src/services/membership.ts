@@ -75,7 +75,7 @@ export async function ensureMembership(
   // Request-scoped only. A cross-request cache held role and householdId for
   // 30s, which let a demoted or removed member keep mutating the household
   // after the change landed -- authorization state, not a perf detail.
-  const membership = loadMembership(ctx);
+  const membership = loadMembership(ctx, clerkUserId);
   ctx.cache.set("membership", membership);
   return membership;
 }
@@ -106,10 +106,10 @@ async function selectMembership(
   };
 }
 
-async function loadMembership(ctx: ApiContext): Promise<MembershipContext> {
-  const clerkUserId = ctx.auth.userId;
-  if (!clerkUserId) throw new Error("Missing Clerk user id");
-
+async function loadMembership(
+  ctx: ApiContext,
+  clerkUserId: string,
+): Promise<MembershipContext> {
   const existing = await selectMembership(ctx.db, clerkUserId);
 
   if (existing) {
@@ -139,7 +139,9 @@ async function loadMembership(ctx: ApiContext): Promise<MembershipContext> {
         })
         .onConflictDoUpdate({
           target: users.clerkUserId,
-          set: { email: ctx.auth.email },
+          set: {
+            email: ctx.auth.email ?? users.email,
+          },
         })
         .returning();
 
