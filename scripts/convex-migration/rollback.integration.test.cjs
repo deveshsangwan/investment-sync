@@ -12,6 +12,7 @@ const {
   sourceDeclaration,
 } = require("./rollback-fixtures.cjs");
 const {
+  prepareDatabase,
   runDrizzleMigration,
   verifySemanticViews,
 } = require("./rehearse-rollback.cjs");
@@ -68,6 +69,51 @@ async function withRollbackDatabase(databaseName, run) {
     await admin.end();
   }
 }
+
+test(
+  "semantic verification requires an existing database and cannot migrate or seed it",
+  { skip: !databaseUrl },
+  async () => {
+    const { sourceSnapshot } = createRollbackFixture();
+    const verify = (url) =>
+      prepareDatabase(
+        process.cwd(),
+        { DATABASE_URL: url.toString() },
+        sourceSnapshot,
+        "semantic",
+      );
+
+    await withRollbackDatabase(
+      testDatabaseName("rollback"),
+      async ({ admin, parsed }) => {
+        const missing = testDatabaseName("rollback");
+        const url = new URL(parsed);
+        url.pathname = `/${missing}`;
+
+        await assert.rejects(verify(url), /existing database/);
+        assert.equal(
+          (await admin`select 1 from pg_database where datname = ${missing}`)
+            .length,
+          0,
+        );
+
+        const sql = await verify(parsed);
+        try {
+          assert.equal(
+            (await sql`select 1 from pg_tables where schemaname = 'public'`)
+              .length,
+            0,
+          );
+          await assert.rejects(sql`create table unexpected_write (id int)`, {
+            code: "25006",
+          });
+        } finally {
+          await sql.end();
+        }
+      },
+    );
+  },
+);
 
 test(
   "a database name collision leaves the existing database intact",

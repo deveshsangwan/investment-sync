@@ -144,7 +144,7 @@ async function runDrizzleMigration(sql, file) {
   });
 }
 
-async function prepareDatabase(repositoryRoot, environment, source) {
+async function prepareDatabase(repositoryRoot, environment, source, mode) {
   const requireDatabase = createRequire(
     path.join(repositoryRoot, "packages/db/package.json"),
   );
@@ -159,12 +159,20 @@ async function prepareDatabase(repositoryRoot, environment, source) {
     const existing =
       await admin`select 1 from pg_database where datname = ${databaseName}`;
     created = existing.length === 0;
+    if (created && mode === "semantic")
+      throw new Error("Semantic verification requires an existing database");
+
     if (created) await admin.unsafe(`create database "${databaseName}"`);
   } finally {
     await admin.end();
   }
 
-  const sql = postgres(database.toString(), { max: 1, onnotice: () => {} });
+  const sql = postgres(database.toString(), {
+    max: 1,
+    onnotice: () => {},
+    connection:
+      mode === "semantic" ? { default_transaction_read_only: "on" } : {},
+  });
   try {
     if (created) {
       const directory = path.join(repositoryRoot, "packages/db/drizzle");
@@ -471,6 +479,7 @@ async function main() {
     root,
     { DATABASE_URL: databaseUrl.toString() },
     source,
+    mode,
   );
 
   try {
@@ -665,6 +674,7 @@ if (require.main === module)
   });
 
 module.exports = {
+  prepareDatabase,
   portableTarget,
   requireLocalRehearsal,
   runDrizzleMigration,
