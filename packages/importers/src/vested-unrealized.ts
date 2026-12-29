@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { parseVestedDecimal } from "./vested-decimal";
 import { FinancialDecimal, parseSourceDecimal } from "./numeric";
 import { getSourceDecimals, withSourceDecimals } from "./source-decimals";
 import type { NormalizedHoldingRow } from "./types";
@@ -72,13 +73,7 @@ export function parseVestedUnrealizedSheet(
         );
       }
 
-      if (
-        !address.startsWith("!") &&
-        typeof cell === "object" &&
-        cell !== null &&
-        "t" in cell &&
-        cell.t === "e"
-      ) {
+      if ("t" in cell && cell.t === "e") {
         throw new Error(
           `${sectionName} cell ${address}: spreadsheet error cannot establish complete evidence`,
         );
@@ -136,12 +131,12 @@ export function parseVestedUnrealizedSheet(
       return [];
     }
 
-    const investedAmount = parseRequiredUsdAmount(
+    const investedAmount = requiredDecimal(
       record["cost basis (usd)"],
       "Cost Basis (USD)",
       rowNumber,
     );
-    const currentValue = parseRequiredUsdAmount(
+    const currentValue = requiredDecimal(
       record["market value (usd)"],
       "Market Value (USD)",
       rowNumber,
@@ -159,8 +154,8 @@ export function parseVestedUnrealizedSheet(
           assetClass: "us_stock",
           currency: "USD",
           quantity: parseNumber(record.quantity),
-          investedAmount,
-          currentValue,
+          investedAmount: Number(investedAmount),
+          currentValue: Number(currentValue),
           pnlAmount: parseNumber(record["profit/loss (usd)"]),
           pnlPercent: parseNumber(record["profit/loss (%)"]),
           metadata: {
@@ -187,12 +182,22 @@ export function parseVestedUnrealizedSheet(
       )
     )
       continue;
-    for (const [field, property] of [
-      ["Cost Basis (USD)", "investedAmount"],
-      ["Market Value (USD)", "currentValue"],
+    for (const [field, property, tolerance] of [
+      ["Cost Basis (USD)", "investedAmount", "0.01"],
+      ["Market Value (USD)", "currentValue", "0.01"],
+      ["Quantity", "quantity", "0.0000000001"],
     ] as const) {
-      parseRequiredUsdAmount(record[field.toLowerCase()], field, rowNumber);
-      const total = parseSourceDecimal(String(record[field.toLowerCase()]));
+      const cell = record[field.toLowerCase()];
+
+      if (
+        property === "quantity" &&
+        (holdings.length === 0 ||
+          !toStringValue(cell).trim() ||
+          holdings.some((holding) => holding.quantity === undefined))
+      )
+        continue;
+
+      const total = requiredDecimal(cell, field, rowNumber);
       const sum = holdings.reduce(
         (value, holding) =>
           value.plus(
@@ -205,10 +210,9 @@ export function parseVestedUnrealizedSheet(
         new FinancialDecimal(0),
       );
       if (
-        total === undefined ||
-        (holdings.length === 0
+        holdings.length === 0
           ? total !== "0"
-          : sum.minus(total).abs().gt("0.01"))
+          : sum.minus(total).abs().gt(tolerance)
       ) {
         throw new Error(
           `${sectionName} row ${rowNumber}: ${field} Total does not reconcile with security rows`,
@@ -234,41 +238,9 @@ export function parseVestedUnrealizedSheet(
   return holdings;
 }
 
-function parseRequiredUsdAmount(
-  value: unknown,
-  field: string,
-  rowNumber: number,
-) {
-  const message = `${sectionName} row ${rowNumber}: ${field} must contain a valid number`;
-
-  if (typeof value !== "string" && typeof value !== "number") {
-    throw new Error(message);
-  }
-
-  const text = String(value).replace(/\s/g, "");
-  const numericText =
-    text.startsWith("(") && text.endsWith(")") ? text.slice(1, -1) : text;
-  // Check the whole USD cell before the shared parser removes formatting.
-  const hasValidFormat =
-    /^(?:[+-]?\$?|\$[+-]?)(?:(?:\d+|\d{1,3}(?:,\d{3})+)(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i.test(
-      numericText,
-    );
-
-  if (!hasValidFormat) {
-    throw new Error(message);
-  }
-
-  let decimal;
-  try {
-    decimal = parseSourceDecimal(String(value));
-  } catch {
-    // Decimal range errors must use the same safe field/row context.
-    throw new Error(message);
-  }
-
-  if (decimal === undefined) {
-    throw new Error(message);
-  }
-
-  return Number(decimal);
+function requiredDecimal(value: unknown, field: string, rowNumber: number) {
+  return parseVestedDecimal(
+    value,
+    `${sectionName} row ${rowNumber}: ${field} must contain a valid number`,
+  );
 }
