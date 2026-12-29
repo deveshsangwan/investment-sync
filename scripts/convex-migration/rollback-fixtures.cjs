@@ -1,6 +1,7 @@
 const nodeCrypto = require("node:crypto");
 const { TABLE_COLUMNS } = require("./reverse-replay-postgres.cjs");
-const { TARGET_TABLES, deterministicUuid } = require("./reverse-replay.cjs");
+const { targetTables } = require("./reconcile.cjs");
+const { deterministicUuid } = require("./reverse-replay.cjs");
 
 const CREATED_AT = "2026-01-01T00:00:00.123456Z";
 const EPOCH = Date.parse("2026-01-01T00:00:00Z");
@@ -9,7 +10,7 @@ function createRollbackFixture() {
   const sourceTables = Object.fromEntries(
     Object.keys(TABLE_COLUMNS).map((table) => [table, []]),
   );
-  const tables = Object.fromEntries(TARGET_TABLES.map((table) => [table, []]));
+  const tables = Object.fromEntries(targetTables.map((table) => [table, []]));
   const mappings = [];
   const sourceSnapshot = {
     schemaVersion: 1,

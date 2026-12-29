@@ -20,6 +20,10 @@ const targetTables = [
   "users",
   "households",
   "householdMembers",
+  "householdInvites",
+  "householdAuditEvents",
+  "manualPolicies",
+  "historicalCurrencyRates",
   "accounts",
   "instruments",
   "importBatches",
@@ -181,9 +185,11 @@ async function exportTarget(connection, runKey) {
       const page = JSON.parse(result.pageJson);
       if (
         !Array.isArray(page) ||
-        (page.length === 0 &&
-          !result.isDone &&
-          result.continueCursor === cursor)
+        typeof result.isDone !== "boolean" ||
+        (!result.isDone &&
+          (typeof result.continueCursor !== "string" ||
+            !result.continueCursor ||
+            result.continueCursor === cursor))
       )
         throw new Error("Invalid target export pagination");
       tables[table].push(...page);

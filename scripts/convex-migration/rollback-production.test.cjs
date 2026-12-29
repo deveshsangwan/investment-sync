@@ -5,16 +5,14 @@ const tls = require("node:tls");
 const nodeCrypto = require("node:crypto");
 const { execFileSync, spawnSync } = require("node:child_process");
 const test = require("node:test");
+const { targetTables, exportTarget } = require("./reconcile.cjs");
 const { sealSnapshot } = require("./phase6-artifacts.cjs");
 const {
   TABLE_COLUMNS,
   digest,
   normalizeSqlTables,
 } = require("./reverse-replay-postgres.cjs");
-const {
-  TARGET_TABLES,
-  buildReverseReplayPlan,
-} = require("./reverse-replay.cjs");
+const { buildReverseReplayPlan } = require("./reverse-replay.cjs");
 const {
   artifactDigest,
   requireProductionRecovery,
@@ -33,22 +31,7 @@ function productionFixture(scope = "before-writes") {
     sourceFiles: [],
     views: [],
   });
-  const tables = Object.fromEntries(
-    [
-      ...TARGET_TABLES,
-      "importDedupeKeys",
-      "portfolioPositions",
-      "portfolioHistoryFacts",
-      "portfolioHistoryScopes",
-      "portfolioSummaries",
-      "assetClassSummaries",
-      "portfolioTimeline",
-      "legacyHoldingAliases",
-      "migrationRuns",
-      "migrationRecords",
-      "migrationMappings",
-    ].map((table) => [table, []]),
-  );
+  const tables = Object.fromEntries(targetTables.map((table) => [table, []]));
   const convex = {
     deployment: "prod:generated-recovery",
     url: "https://generated-recovery.convex.cloud",
@@ -371,6 +354,99 @@ test("production refuses URL, ambient PG and deployment retargeting", () => {
   }
 });
 
+for (const table of [
+  "householdInvites",
+  "householdAuditEvents",
+  "manualPolicies",
+  "historicalCurrencyRates",
+]) {
+  test(`production recovery requires a complete empty inventory for ${table}`, async () => {
+    const input = productionFixture();
+    const original = input.targetSnapshot.tables;
+    const verify = () => {
+      input.targetContents = JSON.stringify(input.targetSnapshot);
+      input.authorization.targetExportDigest = artifactDigest(
+        input.targetContents,
+      );
+      return requireProductionRecovery(input);
+    };
+    const connection = {
+      invoke: async (query, args) => {
+        assert.equal(query, "migration:exportPage");
+        const more = args.table === table && !args.paginationOpts.cursor;
+        return {
+          pageJson: JSON.stringify(more ? [] : original[args.table]),
+          isDone: !more,
+          continueCursor: more ? "second" : "",
+        };
+      },
+    };
+    original[table] = [{ _id: "new-record" }];
+    input.targetSnapshot.tables = (
+      await exportTarget(connection, "fixture")
+    ).tables;
+    assert.deepEqual(input.targetSnapshot.tables[table], original[table]);
+    assert.throws(verify, { code: "unsupported_convex_writes" });
+    delete input.targetSnapshot.tables[table];
+    assert.throws(verify, { code: "incomplete_target_export" });
+    input.targetSnapshot.tables[table] = [];
+    assert.equal(verify().receipt.scope, "before-writes");
+    delete input.baselineSnapshot.tables[table];
+    input.baselineContents = JSON.stringify(input.baselineSnapshot);
+    input.authorization.targetBaselineDigest = artifactDigest(
+      input.baselineContents,
+    );
+    assert.throws(verify, { code: "incomplete_target_export" });
+  });
+}
+
+test("production verification accepts empty extended inventories and refuses unreplayable or unknown tables", () => {
+  const input = productionFixture();
+  const { tables } = input.targetSnapshot;
+  const verify = () => {
+    input.targetContents = JSON.stringify(input.targetSnapshot);
+    input.authorization.targetExportDigest = artifactDigest(
+      input.targetContents,
+    );
+    return requireProductionRecovery(input);
+  };
+
+  tables.householdInvites = [];
+  assert.equal(verify().receipt.scope, "before-writes");
+  tables.householdInvites.push({ _id: "generated-invite" });
+  assert.throws(verify, { code: "unsupported_convex_writes" });
+
+  tables.householdInvites = null;
+  assert.throws(verify, { code: "unsupported_convex_writes" });
+  tables.householdInvites = [];
+  tables.unknown = [];
+  assert.throws(verify, /complete target export/);
+});
+
+test("production comparison ignores row order, preserves export order and checks mappings independently", () => {
+  const input = productionFixture();
+  const rows = [{ _id: "z" }, { _id: "a" }];
+  input.targetSnapshot.tables.portfolioSummaries = rows;
+  input.baselineSnapshot.tables.portfolioSummaries = rows.toReversed();
+  input.baselineContents = JSON.stringify(input.baselineSnapshot);
+  input.authorization.targetBaselineDigest = artifactDigest(
+    input.baselineContents,
+  );
+  const verify = () => {
+    input.targetContents = JSON.stringify(input.targetSnapshot);
+    input.authorization.targetExportDigest = artifactDigest(
+      input.targetContents,
+    );
+    return requireProductionRecovery(input);
+  };
+
+  assert.equal(verify().receipt.scope, "before-writes");
+  assert.equal(JSON.stringify(input.targetSnapshot), input.targetContents);
+
+  input.targetSnapshot.mappings.push({ targetId: "other" });
+  assert.throws(verify, /baseline changed/);
+});
+
 test("the complete production baseline rejects identity, read model and migration export divergence", () => {
   for (const table of ["users", "portfolioSummaries", "migrationRecords"]) {
     const input = productionFixture();
@@ -572,6 +648,8 @@ test("production CLI rejects malformed packets before connecting and keeps valid
   try {
     const attempts = [
       [...argv, "--apply", "true"],
+      argv.map((value) => (value === runId ? "../invalid-run" : value)),
+      argv.map((value) => (value === runId ? "a".repeat(81) : value)),
       [...argv, "--unknown", "value"],
       argv.map((value) => (value === "false" ? "yes" : value)),
       argv.map((value) => (value === "before-writes" ? "unexpected" : value)),
@@ -670,4 +748,20 @@ test("production CLI rejects malformed packets before connecting and keeps valid
     fs.rmSync(path.join(root, runId), { recursive: true, force: true });
     fs.rmSync(directory, { recursive: true });
   }
+});
+
+test("a missing continuation cursor cannot certify a partial export", async () => {
+  await assert.rejects(
+    exportTarget(
+      {
+        invoke: async () => ({
+          pageJson: JSON.stringify([{ _id: "first-row" }]),
+          isDone: false,
+          continueCursor: null,
+        }),
+      },
+      "fixture",
+    ),
+    /pagination/,
+  );
 });
