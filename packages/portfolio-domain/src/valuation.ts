@@ -366,35 +366,36 @@ function assetClassDetail(
   const selected = current.filter(
     (position) => position.holding.row.assetClass === asset.assetClass,
   );
-  const holdings = selected
-    .map((position) => {
-      const holding = publicHolding(position.holding, rate);
-      const xirr = positionXirr(position, rate);
-      return {
-        ...holding,
-        sourceXirr: sourceXirr(position.holding),
-        xirr: xirr.xirr,
-        xirrDataQuality: xirr.dataQuality,
-      };
-    })
-    .sort((a, b) => b.currentValueInInr - a.currentValueInInr);
+  const converted = selected.map((position) => {
+    const holding = publicHolding(position.holding, rate);
+    const xirr = positionXirr(position, rate);
+    return {
+      ...holding,
+      sourceXirr: sourceXirr(position.holding),
+      xirr: xirr.xirr,
+      xirrDataQuality: xirr.dataQuality,
+    };
+  });
+  const holdings = [...converted].sort(
+    (a, b) => b.currentValueInInr - a.currentValueInInr,
+  );
 
-  // SQL summed converted rows in display order and counted only reported
-  // profit. Live totals preserve exact decimals and infer unreported profit.
-  const totals =
-    quote.timelinePolicy === "legacySpot"
-      ? holdings.reduce(
-          (sum, holding) => ({
-            investedAmount: sum.investedAmount + holding.investedAmountInInr,
-            currentValue: sum.currentValue + holding.currentValueInInr,
-            pnlAmount: sum.pnlAmount + (holding.pnlAmountInInr ?? 0),
-          }),
-          { investedAmount: 0, currentValue: 0, pnlAmount: 0 },
-        )
-      : convertedTotals(
-          nativeTotals(selected.map((position) => position.holding.row)),
-          rate,
-        );
+  // SQL used display order for both totals and weighted returns. Accumulation
+  // order can change the last digit when rounding a half-paisa or a rate.
+  const legacySpot = quote.timelinePolicy === "legacySpot";
+  const totals = legacySpot
+    ? holdings.reduce(
+        (sum, holding) => ({
+          investedAmount: sum.investedAmount + holding.investedAmountInInr,
+          currentValue: sum.currentValue + holding.currentValueInInr,
+          pnlAmount: sum.pnlAmount + (holding.pnlAmountInInr ?? 0),
+        }),
+        { investedAmount: 0, currentValue: 0, pnlAmount: 0 },
+      )
+    : convertedTotals(
+        nativeTotals(selected.map((position) => position.holding.row)),
+        rate,
+      );
   const valuations = asset.timeline.map((point) => ({
     date: new Date(point.snapshotDate),
     ...convertedTimelineAmounts(point, rate),
@@ -402,9 +403,12 @@ function assetClassDetail(
   const resolved = selected.some((position) => isManualPolicy(position.holding))
     ? { xirr: undefined, dataQuality: "insufficient_data" as const }
     : resolveAssetClassXirr({
-        holdings: selected.map((position) =>
-          performanceHolding(position.holding, rate),
-        ),
+        holdings: (legacySpot ? holdings : converted).map((holding) => ({
+          assetClass: holding.assetClass,
+          investedAmount: holding.investedAmountInInr,
+          currentValue: holding.currentValueInInr,
+          sourceXirr: holding.sourceXirr,
+        })),
         valuations,
       });
 
