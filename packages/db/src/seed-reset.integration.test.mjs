@@ -31,9 +31,29 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         values (${mine.id},${fake.id},${instrument.id},'2025-01-01',1,2,'{"fakeSeed":true}'),
                (${mine.id},${fake.id},${instrument.id},'2025-02-01',2,3,'{}')`;
 
-          await expect(seed.resetExistingFakeData(tx, owner)).resolves.toBe(
-            mine.id,
-          );
+          const [imported] = await tx`insert into portfolio_valuations
+            (household_id, valuation_date, invested_amount, current_value, pnl_amount)
+            values (${mine.id}, '2025-01-31', 100, 125, 25) returning *`;
+          const options = {
+            clerkUserId: owner,
+            email: "seed@example.test",
+            reset: true,
+          };
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const result = await seed.seedPortfolio(tx, options);
+            expect(result).toMatchObject({
+              householdId: mine.id,
+              valuationCount: 3,
+            });
+            expect(result.holdingSnapshotCount).toBeGreaterThan(0);
+            const valuations =
+              await tx`select * from portfolio_valuations where household_id = ${mine.id} order by valuation_date`;
+            expect(valuations).toHaveLength(4);
+            expect(valuations[0]).toEqual(imported);
+            expect(
+              valuations.slice(1).map((row) => row.metadata.fakeSeed),
+            ).toEqual([true, true, true]);
+          }
           expect(
             await tx`select id from accounts where id = ${shared.id}`,
           ).toHaveLength(1);
@@ -41,11 +61,11 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
             await tx`select role from household_members where user_id = ${owner} order by role`,
           ).toEqual([{ role: "owner" }, { role: "viewer" }]);
           expect(
-            await tx`select current_value::int as value from holding_snapshots where household_id = ${mine.id}`,
+            await tx`select current_value::int as value from holding_snapshots where household_id = ${mine.id} and account_id = ${fake.id}`,
           ).toEqual([{ value: 3 }]);
-          await expect(seed.resetExistingFakeData(tx, peer)).rejects.toThrow(
-            /Refusing to reset/,
-          );
+          await expect(
+            seed.seedPortfolio(tx, { ...options, clerkUserId: peer }),
+          ).rejects.toThrow(/Refusing to reset/);
 
           throw rollback;
         }),

@@ -436,8 +436,9 @@ async function createPortfolioValuations(sql, householdId) {
     ["2026-05-31", 965000, 1242500],
   ];
 
+  let inserted = 0;
   for (const [date, invested, current] of valuations) {
-    await sql`
+    const result = await sql`
       insert into portfolio_valuations (
         household_id,
         valuation_date,
@@ -456,10 +457,45 @@ async function createPortfolioValuations(sql, householdId) {
         'INR',
         '{"fakeSeed": true}'::jsonb
       )
+      on conflict (household_id, valuation_date) do nothing
     `;
+    inserted += result.count;
   }
 
-  return valuations.length;
+  return inserted;
+}
+
+async function seedPortfolio(transaction, options) {
+  const appUserId = await upsertUser(transaction, options);
+  const resetId = options.reset
+    ? await resetExistingFakeData(transaction, appUserId)
+    : undefined;
+  const householdId =
+    resetId ?? (await createHousehold(transaction, appUserId));
+  const accounts = await createAccounts(transaction, householdId);
+  const instruments = await createInstruments(transaction);
+  const holdingSnapshotCount = await createHoldingSnapshots(
+    transaction,
+    householdId,
+    accounts,
+    instruments,
+  );
+  const valuationCount = await createPortfolioValuations(
+    transaction,
+    householdId,
+  );
+
+  return {
+    appUserId,
+    householdId,
+    holdingSnapshotCount,
+    valuationCount,
+    sampleHoldingUrl: `/dashboard/holdings/${await latestFakeHoldingId(
+      transaction,
+      householdId,
+      instruments.FAKENVDA,
+    )}`,
+  };
 }
 
 async function main() {
@@ -471,38 +507,7 @@ async function main() {
   const sql = postgres(url, { max: 1, prepare: false });
 
   try {
-    const result = await sql.begin(async (transaction) => {
-      const appUserId = await upsertUser(transaction, options);
-      const resetId = options.reset
-        ? await resetExistingFakeData(transaction, appUserId)
-        : undefined;
-      const householdId =
-        resetId ?? (await createHousehold(transaction, appUserId));
-      const accounts = await createAccounts(transaction, householdId);
-      const instruments = await createInstruments(transaction);
-      const holdingSnapshotCount = await createHoldingSnapshots(
-        transaction,
-        householdId,
-        accounts,
-        instruments,
-      );
-      const valuationCount = await createPortfolioValuations(
-        transaction,
-        householdId,
-      );
-
-      return {
-        appUserId,
-        householdId,
-        holdingSnapshotCount,
-        valuationCount,
-        sampleHoldingUrl: `/dashboard/holdings/${await latestFakeHoldingId(
-          transaction,
-          householdId,
-          instruments.FAKENVDA,
-        )}`,
-      };
-    });
+    const result = await sql.begin((tx) => seedPortfolio(tx, options));
 
     console.log(JSON.stringify(result, null, 2));
   } finally {
@@ -523,7 +528,7 @@ async function latestFakeHoldingId(sql, householdId, instrumentId) {
   return holding.id;
 }
 
-module.exports = { resetExistingFakeData };
+module.exports = { seedPortfolio };
 
 if (require.main === module)
   main().catch((error) => {
