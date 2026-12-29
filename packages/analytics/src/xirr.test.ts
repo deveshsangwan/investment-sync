@@ -59,6 +59,25 @@ describe("xirr", () => {
     ).toBeUndefined();
   });
 
+  it("rejects a small Newton step near a positive minimum", () => {
+    expect(
+      xirr([
+        { date: new Date("2025-01-01"), amount: 195364.04 },
+        { date: new Date("2026-01-01"), amount: -586180.52 },
+        { date: new Date("2027-01-01"), amount: 439701.7 },
+      ]),
+    ).toBeUndefined();
+  });
+
+  it("annualizes a one-day gain despite the small slope at the root", () => {
+    const rate = xirr([
+      { date: new Date("2025-01-01"), amount: -100 },
+      { date: new Date("2025-01-02"), amount: 105 },
+    ]);
+
+    expect(rate).toBeCloseTo(1.05 ** 365 - 1, 4);
+  });
+
   it("keeps a genuine zero return when money was invested for a year", () => {
     expect(
       xirr([

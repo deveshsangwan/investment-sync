@@ -26,7 +26,6 @@ export function xirr(cashFlows: CashFlow[], guess = 0.1): number | undefined {
   }
 
   const net: CashFlow[] = [];
-  let scale = 0;
   for (const [time, group] of byTime) {
     const amount = group.sum + group.correction;
     if (!Number.isFinite(amount) || !Number.isFinite(group.gross))
@@ -34,7 +33,6 @@ export function xirr(cashFlows: CashFlow[], guess = 0.1): number | undefined {
     if (Math.abs(amount) <= Number.EPSILON * group.gross) continue;
 
     net.push({ date: new Date(time), amount });
-    scale = Math.max(scale, Math.abs(amount));
   }
 
   if (
@@ -42,9 +40,6 @@ export function xirr(cashFlows: CashFlow[], guess = 0.1): number | undefined {
     !net.some((flow) => flow.amount < 0)
   )
     return undefined;
-
-  // Keep the solver's absolute tolerances independent of the currency unit.
-  for (const flow of net) flow.amount /= scale;
 
   const guesses = uniqueNumbers([guess, 0.1, 0, 0.25, 0.5, 1, -0.25, -0.5]);
   for (const initialGuess of guesses) {
@@ -63,10 +58,27 @@ function newtonXirr(
   for (let iteration = 0; iteration < 100; iteration += 1) {
     const value = xnpv(rate, cashFlows);
     const derivative = xnpvDerivative(rate, cashFlows);
-    if (Math.abs(derivative) < 1e-10) return undefined;
+    if (derivative === 0 || !Number.isFinite(derivative)) return undefined;
+
     const nextRate = rate - value / derivative;
     if (!Number.isFinite(nextRate) || nextRate <= -0.999999) return undefined;
-    if (Math.abs(nextRate - rate) < 1e-7) return nextRate;
+    // A short step near a turning point can still miss zero entirely.
+    if (Math.abs(nextRate - rate) < 1e-7) {
+      const nextValue = xnpv(nextRate, cashFlows);
+      if (!Number.isFinite(nextValue)) return undefined;
+      if (nextValue === 0) return nextRate;
+
+      const left = xnpv(nextRate - 1e-7, cashFlows);
+      const right = xnpv(nextRate + 1e-7, cashFlows);
+      if (
+        Number.isFinite(left) &&
+        Number.isFinite(right) &&
+        Math.sign(left) !== Math.sign(right)
+      )
+        return nextRate;
+      if (nextRate === rate) return undefined;
+    }
+
     rate = nextRate;
   }
 
