@@ -103,7 +103,15 @@ function allViews(projection: PortfolioProjection, quote: ValuationQuote) {
   };
 }
 
-function requiredRate(currencies: Currency[], quote: ValuationQuote) {
+interface UsdRate {
+  value: number;
+  legacySpot: boolean;
+}
+
+function requiredRate(
+  currencies: Currency[],
+  quote: ValuationQuote,
+): UsdRate | undefined {
   if (!currencies.includes("USD")) return undefined;
   if (quote.status === "unavailable")
     throw new Error("USD/INR exchange rate is unavailable");
@@ -111,7 +119,7 @@ function requiredRate(currencies: Currency[], quote: ValuationQuote) {
   const rate = decimalToDisplayNumber(quote.rate);
   if (rate <= 0) throw new Error("Invalid USD/INR exchange rate");
 
-  return rate;
+  return { value: rate, legacySpot: quote.timelinePolicy === "legacySpot" };
 }
 
 function currentPositions(projection: PortfolioProjection) {
@@ -140,7 +148,7 @@ function summaryValues(
   projection: PortfolioProjection,
   quote: ValuationQuote,
   currencies: Currency[],
-  rate?: number,
+  rate?: UsdRate,
 ) {
   const exchangeRates =
     currencies.includes("USD") && quote.status !== "unavailable"
@@ -148,7 +156,7 @@ function summaryValues(
           {
             base: "USD" as const,
             quote: "INR" as const,
-            rate: rate ?? 0,
+            rate: rate?.value ?? 0,
             fetchedAt: quote.fetchedAt,
             provider: quote.provider,
             isStale: quote.status === "stale",
@@ -358,12 +366,35 @@ function assetClassDetail(
   const selected = current.filter(
     (position) => position.holding.row.assetClass === asset.assetClass,
   );
-  // Persisted summaries may predate the missing-P&L fallback. The selected
-  // rows are already loaded and retain whether the source reported a value.
-  const totals = convertedTotals(
-    nativeTotals(selected.map((position) => position.holding.row)),
-    rate,
-  );
+  const holdings = selected
+    .map((position) => {
+      const holding = publicHolding(position.holding, rate);
+      const xirr = positionXirr(position, rate);
+      return {
+        ...holding,
+        sourceXirr: sourceXirr(position.holding),
+        xirr: xirr.xirr,
+        xirrDataQuality: xirr.dataQuality,
+      };
+    })
+    .sort((a, b) => b.currentValueInInr - a.currentValueInInr);
+
+  // SQL summed converted rows in display order and counted only reported
+  // profit. Live totals preserve exact decimals and infer unreported profit.
+  const totals =
+    quote.timelinePolicy === "legacySpot"
+      ? holdings.reduce(
+          (sum, holding) => ({
+            investedAmount: sum.investedAmount + holding.investedAmountInInr,
+            currentValue: sum.currentValue + holding.currentValueInInr,
+            pnlAmount: sum.pnlAmount + (holding.pnlAmountInInr ?? 0),
+          }),
+          { investedAmount: 0, currentValue: 0, pnlAmount: 0 },
+        )
+      : convertedTotals(
+          nativeTotals(selected.map((position) => position.holding.row)),
+          rate,
+        );
   const valuations = asset.timeline.map((point) => ({
     date: new Date(point.snapshotDate),
     ...convertedTimelineAmounts(point, rate),
@@ -379,23 +410,13 @@ function assetClassDetail(
 
   return {
     assetClass: asset.assetClass,
-    holdings: selected
-      .map((position) => {
-        const holding = publicHolding(position.holding, rate);
-        const xirr = positionXirr(position, rate);
-
-        return {
-          ...holding,
-          sourceXirr: sourceXirr(position.holding),
-          xirr: xirr.xirr,
-          xirrDataQuality: xirr.dataQuality,
-          weightInAssetClass: percent(
-            holding.currentValueInInr,
-            totals.currentValue,
-          ),
-        };
-      })
-      .sort((a, b) => b.currentValueInInr - a.currentValueInInr),
+    holdings: holdings.map((holding) => ({
+      ...holding,
+      weightInAssetClass: percent(
+        holding.currentValueInInr,
+        totals.currentValue,
+      ),
+    })),
     summary: {
       investedAmount: roundDisplay(totals.investedAmount),
       currentValue: roundDisplay(totals.currentValue),
@@ -426,7 +447,7 @@ function assetClassDetail(
 function holdingDetail(
   position: PositionProjection,
   summary: { currentValue: number; pnlAmount: number },
-  rate?: number,
+  rate?: UsdRate,
 ) {
   // Detail follows the latest raw snapshot, even when aggregate selection
   // excludes that snapshot from the current/exited position list.
@@ -494,7 +515,7 @@ function holdingDetail(
 
 function positionXirr(
   position: PositionProjection,
-  rate: number | undefined,
+  rate: UsdRate | undefined,
 ): ResolvedXirr {
   if (isManualPolicy(position.holding)) {
     return { dataQuality: "insufficient_data" };
@@ -529,7 +550,7 @@ function isManualPolicy(fact: HoldingFact): boolean {
   );
 }
 
-function publicHolding(fact: HoldingFact, rate?: number) {
+function publicHolding(fact: HoldingFact, rate?: UsdRate) {
   const { row } = fact;
   return {
     ...(row.policyId ? { manualPolicyId: row.policyId } : {}),
@@ -561,7 +582,7 @@ function publicHolding(fact: HoldingFact, rate?: number) {
   };
 }
 
-function performanceHolding(fact: HoldingFact, rate?: number) {
+function performanceHolding(fact: HoldingFact, rate?: UsdRate) {
   return {
     assetClass: fact.row.assetClass,
     investedAmount: convert(fact.row.investedAmount, fact.row.currency, rate),
@@ -570,7 +591,7 @@ function performanceHolding(fact: HoldingFact, rate?: number) {
   };
 }
 
-function performanceCashFlow(fact: TransactionFact, rate?: number) {
+function performanceCashFlow(fact: TransactionFact, rate?: UsdRate) {
   return {
     date: new Date(fact.row.tradeDate),
     amount: convert(fact.row.amount, fact.row.currency, rate),
@@ -585,15 +606,17 @@ function sourceXirr(fact: HoldingFact): number | undefined {
     : undefined;
 }
 
-function convert(value: string, currency: Currency, rate?: number): number {
+function convert(value: string, currency: Currency, rate?: UsdRate): number {
   if (currency === "INR") return decimalToDisplayNumber(value);
   if (currency === "USD" && rate)
-    return new FinancialDecimal(value).times(rate).toNumber();
+    return rate.legacySpot
+      ? Number(value) * rate.value
+      : new FinancialDecimal(value).times(rate.value).toNumber();
 
   return 0;
 }
 
-function convertedTotals(totals: NativeTotal[], rate?: number) {
+function convertedTotals(totals: NativeTotal[], rate?: UsdRate) {
   return totals.reduce(
     (sum, total) => ({
       investedAmount:
@@ -657,14 +680,14 @@ function timelinePoint(
   };
 }
 
-function convertedTimelineAmounts(point: NativeTimelinePoint, rate?: number) {
+function convertedTimelineAmounts(point: NativeTimelinePoint, rate?: UsdRate) {
   if (!point.displayAmounts) return convertedTotals(point.totals, rate);
 
   const convertAmount = (amount: number, currency: Currency) =>
     currency === "INR"
       ? amount
       : currency === "USD" && rate
-        ? amount * rate
+        ? amount * rate.value
         : 0;
 
   return point.displayAmounts.reduce(
