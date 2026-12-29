@@ -124,12 +124,14 @@ function isCommittedImportUniqueViolation(error: unknown): boolean {
   if (!error || typeof error !== "object") return false;
   const candidate = error as {
     code?: unknown;
+    constraint_name?: unknown;
     constraint?: unknown;
     cause?: unknown;
   };
   return (
     (candidate.code === "23505" &&
-      candidate.constraint === COMMITTED_IMPORT_UNIQUE_INDEX) ||
+      (candidate.constraint_name ?? candidate.constraint) ===
+        COMMITTED_IMPORT_UNIQUE_INDEX) ||
     isCommittedImportUniqueViolation(candidate.cause)
   );
 }

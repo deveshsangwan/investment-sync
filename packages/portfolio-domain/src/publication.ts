@@ -15,6 +15,7 @@ import { compareText } from "./ordering";
 import { groupBy } from "./grouping";
 import { canonicalDecimal, FinancialDecimal } from "./numeric";
 import {
+  compareSourceOrder,
   eligibleSnapshots,
   nativeTotals,
   selectPositions,
@@ -123,24 +124,25 @@ export function buildPortfolioPublication(
     ),
   ]
     .sort()
-    .map((assetClass) => ({
-      assetClass,
-      totals: nativeTotals(
-        selected.current
-          .filter((fact) => fact.row.assetClass === assetClass)
-          .map((fact) => fact.row),
-      ),
-      timeline: timelineWithManualPolicies(
-        eligible.filter((fact) => fact.row.assetClass === assetClass),
-        snapshotTimeline(
-          eligible.filter((fact) => fact.row.assetClass === assetClass),
+    .map((assetClass) => {
+      const snapshots = eligible.filter(
+        (fact) => fact.row.assetClass === assetClass,
+      );
+      return {
+        assetClass,
+        totals: nativeTotals(
+          selected.current
+            .filter((fact) => fact.row.assetClass === assetClass)
+            .map((fact) => fact.row),
+        ),
+        timeline: timelineWithManualPolicies(
+          snapshots,
+          snapshotTimeline(snapshots),
           sourceSnapshots.filter((fact) => fact.row.assetClass === assetClass),
         ),
-        false,
-        new Set(),
-        sourceSnapshots.filter((fact) => fact.row.assetClass === assetClass),
-      ),
-    }));
+      };
+    });
+
   const projection = {
     projectorVersion: "portfolio-v1" as const,
     asOfDate:
@@ -492,9 +494,15 @@ function resolveFacts(facts: PortfolioFact[]) {
         ? policyNames.get(holding.row.policyId)
         : undefined;
 
-      return names
-        ? { ...holding, row: { ...holding.row, ...names } }
-        : holding;
+      if (!names) return holding;
+
+      const row = { ...holding.row, ...names };
+      return {
+        ...holding,
+        row,
+        accountKey: accountKey(row),
+        sourceGroupKey: sourceGroupKey(row),
+      };
     }),
     transactions: [...transactions.values()].sort(
       (a, b) =>
@@ -585,12 +593,7 @@ function optionalScaled(
 }
 
 function compareFacts(left: PortfolioFact, right: PortfolioFact): number {
-  return (
-    (left.provenance.sourceSequence ?? left.provenance.sequence) -
-      (right.provenance.sourceSequence ?? right.provenance.sequence) ||
-    compareText(left.provenance.batchId, right.provenance.batchId) ||
-    left.provenance.rowNumber - right.provenance.rowNumber
-  );
+  return compareSourceOrder(left.provenance, right.provenance);
 }
 
 function bySnapshotDate(left: HoldingFact, right: HoldingFact): number {

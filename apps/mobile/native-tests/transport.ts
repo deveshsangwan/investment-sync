@@ -17,7 +17,6 @@ export const testTransport = {
   createdClients: 0,
   results: new Map<string, unknown>(),
   clients: new Set<TestConvexClient>(),
-  queries: new Set<string>(),
   publish(name: string, result: unknown) {
     this.results.set(name, result);
     for (const client of this.clients) client.notify();
@@ -26,7 +25,6 @@ export const testTransport = {
     this.createdClients = 0;
     this.results.clear();
     this.clients.clear();
-    this.queries.clear();
   },
 };
 
@@ -61,7 +59,6 @@ export class TestConvexClient {
 
   watchQuery(reference: FunctionReference<"query">) {
     const name = getFunctionName(reference);
-    testTransport.queries.add(name);
 
     return {
       localQueryResult: () => {

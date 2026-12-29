@@ -1,4 +1,4 @@
-import { convexTest } from "convex-test";
+import { convexTest, type TestConvex } from "convex-test";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { requireOwner } from "./model/auth";
@@ -20,6 +20,14 @@ const secondIdentity = {
 };
 
 afterEach(() => vi.unstubAllEnvs());
+
+function readState(t: Pick<TestConvex<typeof schema>, "run">) {
+  return t.run(async (ctx) => ({
+    users: await ctx.db.query("users").collect(),
+    households: await ctx.db.query("households").collect(),
+    memberships: await ctx.db.query("householdMembers").collect(),
+  }));
+}
 
 describe("users", () => {
   it("provisions one Household and remains idempotent", async () => {
@@ -87,13 +95,7 @@ describe("users", () => {
     const t = convexTest(schema, modules);
     const owner = t.withIdentity(identity);
     const userId = await owner.mutation(api.users.ensureCurrent);
-    const readState = () =>
-      t.run(async (ctx) => ({
-        users: await ctx.db.query("users").collect(),
-        households: await ctx.db.query("households").collect(),
-        memberships: await ctx.db.query("householdMembers").collect(),
-      }));
-    const before = await readState();
+    const before = await readState(t);
     vi.stubEnv("MIGRATION_MODE", "production");
 
     const changed = t.withIdentity({
@@ -113,7 +115,7 @@ describe("users", () => {
     await expect(t.mutation(api.users.ensureCurrent)).rejects.toMatchObject({
       data: { code: "UNAUTHENTICATED" },
     });
-    expect(await readState()).toEqual(before);
+    expect(await readState(t)).toEqual(before);
   });
 
   it("rejects owner-only access for a viewer", async () => {
@@ -170,9 +172,9 @@ describe("users", () => {
         t.mutation(internal.testing.seed.fakeDevelopmentData),
       ).resolves.toEqual(firstResult);
       await t.run(async (ctx) => {
-        expect(await ctx.db.query("users").collect()).toHaveLength(1);
         const user = await ctx.db.query("users").unique();
         expect(user?.email).toBe("fake-owner@example.invalid");
+        expect(user?._id).toBe(firstResult.userId);
         expect(await ctx.db.query("households").collect()).toHaveLength(1);
         expect(await ctx.db.query("householdMembers").collect()).toHaveLength(
           1,
@@ -270,13 +272,7 @@ describe("users", () => {
         }
       });
 
-      const readState = () =>
-        t.run(async (ctx) => ({
-          users: await ctx.db.query("users").collect(),
-          households: await ctx.db.query("households").collect(),
-          memberships: await ctx.db.query("householdMembers").collect(),
-        }));
-      const before = await readState();
+      const before = await readState(t);
       vi.stubEnv("MIGRATION_MODE", migrationMode);
       const code =
         corruption === "duplicate_subject"
@@ -292,7 +288,7 @@ describe("users", () => {
       await expect(t.run(requireOwner)).rejects.toMatchObject({
         data: { code },
       });
-      expect(await readState()).toEqual(before);
+      expect(await readState(t)).toEqual(before);
     },
   );
 });

@@ -5,7 +5,6 @@ import { cn } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Progress } from "@/components/ui/progress";
 
 export function PageShell({
   children,
@@ -28,20 +27,16 @@ export function PageShell({
 }
 
 export function PageHeader({
-  eyebrow,
   title,
   description,
   action,
   before,
-  meta,
   hasAmounts = true,
 }: {
-  eyebrow?: string;
   title: string;
   description?: string;
   action?: React.ReactNode;
   before?: React.ReactNode;
-  meta?: React.ReactNode;
   /** Pages without money skip the amount visibility control. */
   hasAmounts?: boolean;
 }) {
@@ -49,11 +44,6 @@ export function PageHeader({
     <section className="mb-8 flex flex-col gap-5 pb-2 sm:flex-row sm:items-end sm:justify-between sm:gap-8">
       <div className="min-w-0">
         {before}
-        {eyebrow && eyebrow !== title ? (
-          <p className="mb-2 text-xs font-medium text-muted-foreground">
-            {eyebrow}
-          </p>
-        ) : null}
         <h1 className="text-[1.65rem] font-semibold leading-[1.08] tracking-[-0.04em] text-foreground sm:text-[1.85rem]">
           {title}
         </h1>
@@ -62,7 +52,6 @@ export function PageHeader({
             {description}
           </p>
         ) : null}
-        {meta ? <div className="mt-3">{meta}</div> : null}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2 empty:hidden sm:pb-0.5">
         {hasAmounts ? <HideAmountsButton /> : null}
@@ -72,72 +61,16 @@ export function PageHeader({
   );
 }
 
-export function MetricCard({
-  label,
-  value,
-  detail,
-  tone,
-  icon: Icon,
-  className,
-}: {
-  label: string;
-  value: string;
-  detail?: string;
-  tone?: "positive" | "negative" | "neutral";
-  icon?: LucideIcon;
-  className?: string;
-}) {
-  return (
-    <Card
-      className={cn(
-        "overflow-hidden rounded-none border-0 bg-transparent shadow-none",
-        className,
-      )}
-    >
-      <CardContent className="px-0 py-3">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0">
-            <p className="text-xs font-medium text-muted-foreground">{label}</p>
-            <p
-              className={cn(
-                "number mt-2 break-words text-xl font-semibold sm:text-2xl",
-                tone === "positive" && "positive",
-                tone === "negative" && "negative",
-              )}
-            >
-              {value}
-            </p>
-          </div>
-          {Icon ? (
-            <div className="grid size-9 shrink-0 place-items-center rounded-lg bg-accent text-primary">
-              <Icon className="size-4" aria-hidden="true" />
-            </div>
-          ) : null}
-        </div>
-        {detail ? (
-          <p className="mt-2 text-xs leading-5 text-muted-foreground">
-            {detail}
-          </p>
-        ) : null}
-      </CardContent>
-    </Card>
-  );
-}
-
 export function SectionCard({
   title,
   children,
   description,
-  action,
   className,
-  contentClassName,
 }: {
   title: string;
   children: React.ReactNode;
   description?: string;
-  action?: React.ReactNode;
   className?: string;
-  contentClassName?: string;
 }) {
   return (
     <Card className={className}>
@@ -150,11 +83,8 @@ export function SectionCard({
             </p>
           ) : null}
         </div>
-        {action ? <div className="shrink-0">{action}</div> : null}
       </CardHeader>
-      <CardContent className={cn("pt-5", contentClassName)}>
-        {children}
-      </CardContent>
+      <CardContent className="pt-5">{children}</CardContent>
     </Card>
   );
 }
@@ -240,29 +170,6 @@ export function ErrorState({
 
 export { PortfolioContentSkeleton } from "@/components/portfolio-skeleton";
 
-export function TrendRow({
-  label,
-  sublabel,
-  value,
-  width,
-}: {
-  label: string;
-  sublabel: string;
-  value: string;
-  width: number;
-}) {
-  return (
-    <div className="grid grid-cols-[minmax(96px,1fr)_minmax(100px,1.4fr)_auto] items-center gap-3 py-2">
-      <div className="min-w-0">
-        <p className="truncate text-sm font-semibold">{label}</p>
-        <p className="truncate text-xs text-muted-foreground">{sublabel}</p>
-      </div>
-      <Progress value={width} />
-      <p className="number text-right text-sm font-semibold">{value}</p>
-    </div>
-  );
-}
-
 export function QualityBadge({ value }: { value: string }) {
   const lower = value.toLowerCase();
   const variant =
@@ -279,23 +186,16 @@ export function Panel({
   description,
   action,
   children,
-  className,
   bodyClassName,
 }: {
   title?: string;
   description?: string;
   action?: React.ReactNode;
   children: React.ReactNode;
-  className?: string;
   bodyClassName?: string;
 }) {
   return (
-    <section
-      className={cn(
-        "min-w-0 rounded-2xl border border-border/70 bg-card",
-        className,
-      )}
-    >
+    <section className="min-w-0 rounded-2xl border border-border/70 bg-card">
       {title ? (
         <div className="flex items-start justify-between gap-4 px-5 pt-5">
           <div className="min-w-0">
@@ -420,7 +320,6 @@ export function Outcome({
   );
 }
 
-/** Percent on its own, signed and toned, for return columns. */
 export function ReturnValue({
   value,
   className,

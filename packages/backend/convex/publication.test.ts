@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import { capacityRows } from "./testing/publicationCapacity";
 import { buildPortfolioPublication } from "@investment-sync/portfolio-domain";
+import { publicationPackets } from "./model/publicationStages";
 import { projectionRecords } from "./model/publicationProjection";
 import { chunkRows, digest, parseRows, utf8Bytes } from "./model/importLimits";
 import schema from "./schema";
@@ -69,44 +70,16 @@ async function smallPublication(
       rows,
     },
   });
-  const records = {
-    ...projectionRecords(publication.projection),
-    facts: publication.factsToPersist,
-  };
-  const packets = (
-    [
-      "history",
-      "positions",
-      "scopes",
-      "summary",
-      "assets",
-      "timeline",
-      "facts",
-    ] as const
-  ).flatMap((stage) => {
-    if (!records[stage].length) return [];
-    const payloadJson = JSON.stringify(records[stage]);
-    return [
-      {
-        stage,
-        index: 0,
-        payloadJson,
-        count: records[stage].length,
-        bytes: utf8Bytes(payloadJson),
-        digest: digest(payloadJson),
-      },
-    ];
-  });
+  const { packets, manifest } = shouldSeal
+    ? publicationPackets(
+        projectionRecords(publication.projection),
+        publication.factsToPersist,
+      )
+    : { packets: [], manifest: [] };
   if (shouldSeal)
     await t.mutation(internal.publicationWorkers.seal, {
       ...args,
-      manifest: packets.map(({ stage, index, count, bytes, digest }) => ({
-        stage,
-        index,
-        count,
-        bytes,
-        digest,
-      })),
+      manifest,
       publicationDigest: publication.digest,
       factCount: 1,
       currentCount: publication.reconciliation.currentCount,
@@ -121,7 +94,7 @@ async function smallPublication(
         payloadJson,
       });
   }
-  return { t, owner, prepared, pending, args, packets, stageAll };
+  return { t, owner, prepared, pending, args, packets, manifest, stageAll };
 }
 
 describe("publication capacity candidate", () => {
@@ -599,6 +572,27 @@ describe("staged publication fences", () => {
     });
   });
 
+  it.each([0, 2])(
+    "rejects a repeated or skipped stage index %i even after interleaved stages",
+    async (index) => {
+      const { t, args, manifest } = await smallPublication(
+        "fake-capacity-stage-order",
+      );
+      const history = manifest.find((row) => row.stage === "history");
+      if (!history) throw new Error("Missing history receipt");
+      await expect(
+        t.mutation(internal.publicationWorkers.seal, {
+          ...args,
+          manifest: [...manifest, { ...history, index }],
+          publicationDigest: "test",
+          factCount: 1,
+          currentCount: 1,
+          exitedCount: 0,
+        }),
+      ).rejects.toThrow("Invalid publication manifest");
+    },
+  );
+
   it("requires every distinct receipt even when a duplicate preserves total count", async () => {
     const { t, args, stageAll } = await smallPublication(
       "fake-capacity-corrupt",
@@ -739,11 +733,36 @@ describe("staged publication fences", () => {
         activePortfolioVersionId: undefined,
       }),
     );
-    for (let stage = 0; stage < 8; stage++)
+    const tables = [
+      "portfolioPositions",
+      "portfolioHistoryScopes",
+      "portfolioHistoryFacts",
+      "portfolioSummaries",
+      "assetClassSummaries",
+      "portfolioTimeline",
+      "publicationReceipts",
+    ] as const;
+    await expect(
+      t.mutation(internal.publicationCleanup.cleanupVersion, {
+        versionId: args.versionId,
+        stage: tables.length,
+      }),
+    ).rejects.toThrow("Invalid publication cleanup stage");
+
+    for (const [stage, table] of tables.entries()) {
+      const inspect = () =>
+        t.query(internal.testing.publicationDocumentSizes.page, {
+          batchId: prepared.batchId,
+          table,
+          cursor: null,
+        });
+      expect((await inspect()).count).toBeGreaterThan(0);
       await t.mutation(internal.publicationCleanup.cleanupVersion, {
         versionId: args.versionId,
         stage,
       });
+      expect((await inspect()).count).toBe(0);
+    }
     await t.run(async (ctx) => {
       expect(await ctx.db.query("portfolioPositions").collect()).toHaveLength(
         0,

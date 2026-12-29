@@ -1,3 +1,4 @@
+import type { Infer } from "convex/values";
 import type { Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
 import {
@@ -8,6 +9,7 @@ import {
   positionRecordSchema,
   scopeRecordSchema,
   publicationLimits,
+  type stageValidator,
   summaryRecordSchema,
   timelineRecordSchema,
 } from "./publicationStages";
@@ -15,14 +17,7 @@ import {
 export async function writePublicationRecords(
   ctx: MutationCtx,
   versionId: Id<"portfolioVersions">,
-  stage:
-    | "history"
-    | "positions"
-    | "scopes"
-    | "summary"
-    | "assets"
-    | "timeline"
-    | "facts",
+  stage: Infer<typeof stageValidator>,
   json: string,
 ) {
   const input = parseJson(json);

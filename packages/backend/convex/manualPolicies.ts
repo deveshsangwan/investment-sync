@@ -20,7 +20,13 @@ import { digest, parseRows, utf8Bytes } from "./model/importLimits";
 import { batchToView } from "./model/imports";
 import { batchView } from "./model/importValidators";
 import { requireApplicationWritesEnabled } from "./model/migrationFreeze";
-import { commitBatch } from "./model/publication";
+import {
+  commitBatch,
+  importedPosition,
+  policySnapshot,
+  policyEntryId,
+  requireCurrentPolicySnapshot,
+} from "./model/publication";
 import { decodeFact } from "./model/portfolioEncoding";
 
 const valuesValidator = v.object({
@@ -67,23 +73,19 @@ export const list = query({
           if (position?.status !== "current") return null;
         }
 
-        const batch = policy.latestBatchId
-          ? await ctx.db.get("importBatches", policy.latestBatchId)
+        const snapshot = await policySnapshot(
+          ctx,
+          household._id,
+          policy.importedPositionKey ?? policyPositionKey(policy._id),
+        );
+        const entryId = await policyEntryId(ctx, policy, snapshot);
+        const batch = entryId
+          ? await ctx.db.get("importBatches", entryId)
           : null;
-        const snapshot = await ctx.db
-          .query("holdingSnapshots")
-          .withIndex("by_householdId_and_positionKey_and_date", (q) =>
-            q
-              .eq("householdId", household._id)
-              .eq(
-                "positionKey",
-                policy.importedPositionKey ?? policyPositionKey(policy._id),
-              ),
-          )
-          .order("desc")
-          .first();
-        const row = snapshot ? decodeFact(snapshot.factJson).row : null;
-        const draft = batch ? parseRows(batch.previewRowsJson)[0] : null;
+        const row = snapshot?.row;
+        const draft = batch?.manualPolicyId
+          ? parseRows(batch.previewRowsJson)[0]
+          : null;
 
         return {
           id: policy.importedPositionKey ?? policy._id,
@@ -130,7 +132,7 @@ export const list = query({
         if (row.kind !== "holding" || row.policyId || row.currency !== "INR")
           continue;
 
-        const snapshot = await importedSnapshot(
+        const snapshot = await policySnapshot(
           ctx,
           household._id,
           position.positionKey,
@@ -140,7 +142,7 @@ export const list = query({
           : null;
         if (!snapshot || !batch) continue;
 
-        const sourceRow = decodeFact(snapshot.factJson).row;
+        const sourceRow = snapshot.row;
         if (sourceRow.kind !== "holding") continue;
 
         entries.push({
@@ -165,33 +167,21 @@ export const list = query({
   },
 });
 
-async function importedPosition(
-  ctx: QueryCtx,
-  versionId: Id<"portfolioVersions"> | undefined,
-  positionKey: string,
-) {
-  if (!versionId) return null;
-
-  return ctx.db
-    .query("portfolioPositions")
-    .withIndex("by_versionId_and_positionKey", (q) =>
-      q.eq("versionId", versionId).eq("positionKey", positionKey),
-    )
-    .unique();
-}
-
-async function importedSnapshot(
+async function requirePolicyCapacity(
   ctx: QueryCtx,
   householdId: Id<"households">,
-  positionKey: string,
 ) {
-  return ctx.db
-    .query("holdingSnapshots")
-    .withIndex("by_householdId_and_positionKey_and_date", (q) =>
-      q.eq("householdId", householdId).eq("positionKey", positionKey),
-    )
-    .order("desc")
-    .first();
+  const policies = await ctx.db
+    .query("manualPolicies")
+    .withIndex("by_householdId", (q) => q.eq("householdId", householdId))
+    .take(policyLimit);
+
+  if (policies.length >= policyLimit) {
+    throw new ConvexError({
+      code: "CAPACITY",
+      message: "A household can track up to 64 manual policies.",
+    });
+  }
 }
 
 export const create = mutation({
@@ -220,17 +210,7 @@ export const create = mutation({
 
       if (replay) return replay;
 
-      const policies = await ctx.db
-        .query("manualPolicies")
-        .withIndex("by_householdId", (q) => q.eq("householdId", household._id))
-        .take(policyLimit);
-
-      if (policies.length >= policyLimit) {
-        throw new ConvexError({
-          code: "CAPACITY",
-          message: "A household can track up to 64 manual policies.",
-        });
-      }
+      await requirePolicyCapacity(ctx, household._id);
 
       const policyId = await ctx.db.insert("manualPolicies", {
         householdId: household._id,
@@ -280,45 +260,29 @@ export const updateValue = mutation({
             )
             .unique();
 
-      const activeVersionId = household.activePortfolioVersionId;
-
-      if (!policy && !manualId && activeVersionId) {
-        const position = await importedPosition(
+      let snapshot = null;
+      if (!policy && !manualId) {
+        snapshot = await requireCurrentPolicySnapshot(
           ctx,
-          activeVersionId,
+          household,
           args.policyId,
         );
-        const snapshot = position
-          ? await importedSnapshot(ctx, household._id, args.policyId)
-          : null;
-        const row = snapshot ? decodeFact(snapshot.factJson).row : null;
+        const { row } = snapshot;
 
         if (
-          position?.status === "current" &&
-          row?.kind === "holding" &&
+          row.kind === "holding" &&
           row.assetClass === "ulip" &&
           row.currency === "INR" &&
           !row.policyId
         ) {
-          const existing = await ctx.db
-            .query("manualPolicies")
-            .withIndex("by_householdId", (q) =>
-              q.eq("householdId", household._id),
-            )
-            .take(policyLimit);
-
-          if (existing.length >= policyLimit)
-            throw new ConvexError({
-              code: "CAPACITY",
-              message: "A household can track up to 64 manual policies.",
-            });
+          await requirePolicyCapacity(ctx, household._id);
 
           const policyId = await ctx.db.insert("manualPolicies", {
             householdId: household._id,
             provider: row.provider,
             name: row.instrumentName,
             importedPositionKey: args.policyId,
-            latestBatchId: snapshot?.batchId,
+            latestBatchId: snapshot.batchId,
             createdAt: Date.now(),
           });
           policy = await ctx.db.get("manualPolicies", policyId);
@@ -363,22 +327,17 @@ export const updateValue = mutation({
 
       if (replay) return replay;
 
-      if (policy.importedPositionKey) {
-        const position = await importedPosition(
+      if (policy.importedPositionKey && !snapshot) {
+        snapshot = await requireCurrentPolicySnapshot(
           ctx,
-          activeVersionId,
+          household,
           policy.importedPositionKey,
         );
-        if (position?.status !== "current") {
-          throw new ConvexError({
-            code: "NOT_FOUND",
-            message:
-              "This imported policy is no longer current. Update it in the source workbook.",
-          });
-        }
       }
 
-      if (policy.latestBatchId !== args.expectedBatchId) {
+      if (
+        (await policyEntryId(ctx, policy, snapshot)) !== args.expectedBatchId
+      ) {
         throw new ConvexError({
           code: "CONFLICT",
           message: "This policy has changed. Reload it before saving.",
@@ -406,6 +365,7 @@ export const updateValue = mutation({
         values,
         args.requestId,
         inputHash,
+        snapshot,
       );
     }),
 });
@@ -483,6 +443,7 @@ async function saveSnapshot(
   values: z.output<typeof manualPolicyValuesSchema>,
   requestId: string,
   inputHash: string,
+  snapshot: Awaited<ReturnType<typeof policySnapshot>> = null,
 ) {
   const pnlAmount = canonicalizeDecimal(
     new FinancialDecimal(values.currentValue)
@@ -490,14 +451,7 @@ async function saveSnapshot(
       .toFixed(),
   );
 
-  const snapshot = policy.importedPositionKey
-    ? await importedSnapshot(
-        ctx,
-        policy.householdId,
-        policy.importedPositionKey,
-      )
-    : null;
-  const original = snapshot ? decodeFact(snapshot.factJson).row : null;
+  const original = snapshot?.row;
 
   if (policy.importedPositionKey && original?.kind !== "holding")
     throw new Error("Imported policy snapshot is missing");

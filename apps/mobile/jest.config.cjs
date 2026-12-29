@@ -1,3 +1,6 @@
+// West of UTC, formatting midnight UTC as local time gives the previous day.
+process.env.TZ = "America/Los_Angeles";
+
 module.exports = {
   preset: "jest-expo",
   testMatch: ["**/native-tests/**/*.spec.ts?(x)"],

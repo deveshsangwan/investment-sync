@@ -9,6 +9,7 @@ const {
   parseArguments,
   requireProductionArguments,
   sourceFingerprint,
+  safeErrorCode,
   writeProtectedJson,
 } = require("./runtime.cjs");
 
@@ -35,29 +36,32 @@ const TABLE_NAMES = [
 
 let hasSourceSnapshots = false;
 
-const argumentsMap = parseArguments(process.argv.slice(2));
-assertAllowedArguments(argumentsMap, ["target", "env-file", "run-id"]);
-const { envFile, runId } = requireProductionArguments(argumentsMap);
-const environment = loadExplicitEnvironment(envFile);
-const database = assertProductionDatabaseUrl(environment.DATABASE_URL);
-const fingerprint = sourceFingerprint([
-  database.hostname,
-  database.port,
-  database.pathname,
-  database.username,
-]);
-const client = postgres(environment.DATABASE_URL, {
-  max: 1,
-  prepare: false,
-  connection: { application_name: "investment-sync-read-only-inventory" },
-});
-
-main().catch((error) => {
-  console.error(`Postgres inventory failed${safeErrorCode(error)}`);
-  process.exitCode = 1;
-});
+let client;
+if (require.main === module)
+  main().catch((error) => {
+    console.error(`Postgres inventory failed${safeErrorCode(error)}`);
+    process.exitCode = 1;
+  });
 
 async function main() {
+  const argumentsMap = parseArguments(process.argv.slice(2));
+  assertAllowedArguments(argumentsMap, ["target", "env-file", "run-id"]);
+  const { envFile, runId } = requireProductionArguments(argumentsMap);
+  const environment = loadExplicitEnvironment(envFile);
+  const database = assertProductionDatabaseUrl(environment.DATABASE_URL);
+  const fingerprint = sourceFingerprint([
+    database.hostname,
+    database.port,
+    database.pathname,
+    database.username,
+  ]);
+  client = postgres(environment.DATABASE_URL, {
+    max: 1,
+    prepare: false,
+    ssl: { rejectUnauthorized: true },
+    connection: { application_name: "investment-sync-read-only-inventory" },
+  });
+
   let transactionStarted = false;
 
   try {
@@ -102,8 +106,11 @@ async function main() {
       prices: await pricesSummary(),
       sourceFiles: await sourceFileSummary(),
       pendingBatches: await pendingBatchSummary(),
-      largestBatch: await largestBatchSummary(),
-      largestHousehold: await largestHouseholdSummary(),
+      largestBatch: await largestBatchSummary(client, runId),
+      largestHousehold: await largestHouseholdSummary(
+        client,
+        hasSourceSnapshots,
+      ),
     };
     inventory.reconciliationFindings = {
       batchRowCountMismatches:
@@ -339,22 +346,30 @@ async function pendingBatchSummary() {
   `);
 }
 
-async function largestBatchSummary() {
+async function largestBatchSummary(client, runId) {
   const [row] = await client.unsafe(`
-    with batch_metrics as (
+    with identified_rows as (
+      select id, import_batch_id, normalized_payload,
+        lower(trim(normalized_payload->>'provider')) as provider,
+        lower(trim(normalized_payload->>'accountName')) as account_name,
+        coalesce('symbol:' || nullif(upper(trim(normalized_payload->>'symbol')), ''),
+                 'name:' || lower(trim(normalized_payload->>'instrumentName'))) as instrument
+      from import_rows
+    ), batch_metrics as (
       select
         b.id,
         b.source_type::text as source_type,
         count(r.id)::bigint as normalized_rows,
         coalesce(sum(octet_length(r.normalized_payload::text)), 0)::bigint as normalized_bytes,
         coalesce(max(octet_length(r.normalized_payload::text)), 0)::bigint as maximum_row_bytes,
-        count(distinct (lower(trim(r.normalized_payload->>'provider')), lower(trim(r.normalized_payload->>'accountName')))) filter (where r.normalized_payload ? 'accountName')::bigint as accounts,
-        count(distinct (r.normalized_payload->>'assetClass', r.normalized_payload->>'currency', coalesce('symbol:' || upper(trim(r.normalized_payload->>'symbol')), 'name:' || lower(trim(r.normalized_payload->>'instrumentName'))))) filter (where r.normalized_payload ? 'instrumentName')::bigint as instruments,
+        count(distinct (r.provider,r.account_name)) filter (where r.normalized_payload ? 'accountName')::bigint as accounts,
+        count(distinct (r.normalized_payload->>'assetClass', r.normalized_payload->>'currency',r.instrument)) filter (where r.normalized_payload ? 'instrumentName')::bigint as instruments,
         count(*) filter (where r.normalized_payload->>'kind' in ('holding', 'transaction', 'valuation', 'source_snapshot'))::bigint as fact_writes,
-        count(distinct case when r.normalized_payload->>'kind' = 'holding' then concat_ws('|', r.normalized_payload->>'provider', r.normalized_payload->>'accountName', r.normalized_payload->>'assetClass', r.normalized_payload->>'currency', coalesce(r.normalized_payload->>'symbol', r.normalized_payload->>'instrumentName')) end)::bigint as positions,
+        count(distinct (r.provider,r.account_name,r.normalized_payload->>'assetClass',r.normalized_payload->>'currency',r.instrument,
+          coalesce(r.normalized_payload#>>'{metadata,sourceSheet}',''))) filter (where r.normalized_payload->>'kind' = 'holding')::bigint as positions,
         count(distinct r.normalized_payload->>'assetClass') filter (where r.normalized_payload->>'kind' = 'holding')::bigint as asset_classes,
         count(distinct coalesce(r.normalized_payload->>'sourceDate', r.normalized_payload->>'valuationDate', r.normalized_payload->>'tradeDate'))::bigint as timeline_points
-      from import_batches b left join import_rows r on r.import_batch_id = b.id
+      from import_batches b left join identified_rows r on r.import_batch_id = b.id
       group by b.id, b.source_type
     )
     select * from batch_metrics order by normalized_rows desc, normalized_bytes desc limit 1
@@ -400,7 +415,7 @@ async function largestBatchSummary() {
   };
 }
 
-async function largestHouseholdSummary() {
+async function largestHouseholdSummary(client, hasSourceSnapshots) {
   const declarationCount = hasSourceSnapshots
     ? "(select count(*) from source_snapshots f where f.household_id=h.id)"
     : "0";
@@ -418,15 +433,11 @@ async function largestHouseholdSummary() {
           select instrument_id from holding_snapshots f where f.household_id=h.id
           union all
           select instrument_id from transactions f where f.household_id=h.id and instrument_id is not null
-        ) owned_instruments)::bigint as instruments,
-        (${declarationCount} +
-         (select count(*) from holding_snapshots f where f.household_id=h.id) +
-         (select count(*) from transactions f where f.household_id=h.id) +
-         (select count(*) from portfolio_valuations f where f.household_id=h.id))::bigint as fact_rows
+        ) owned_instruments)::bigint as instruments
       from households h
     )
     select accounts, instruments, import_batches, import_rows, holding_snapshots, source_snapshots,
-      transactions, valuations, fact_rows
+      transactions, valuations, holding_snapshots + source_snapshots + transactions + valuations as fact_rows
     from household_metrics order by import_rows desc, fact_rows desc limit 1
   `);
   return row
@@ -477,9 +488,4 @@ function count(value) {
   return result;
 }
 
-function safeErrorCode(error) {
-  const code = error && typeof error === "object" ? error.code : undefined;
-  return typeof code === "string" && /^[A-Z0-9]{2,10}$/.test(code)
-    ? ` (${code})`
-    : "";
-}
+module.exports = { largestBatchSummary, largestHouseholdSummary };

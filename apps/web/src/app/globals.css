@@ -279,34 +279,13 @@ select {
   transform: translateY(0);
 }
 
-/* The neutral shell keeps portfolio records in the foreground. */
-.mono-summary {
-  display: grid;
-  grid-template-columns: 1.5fr 1fr 1fr;
-  gap: 24px;
-  padding: 8px 0 30px;
-  border-bottom: 1px solid hsl(var(--border));
-}
-.mono-summary dt {
-  color: hsl(var(--muted-foreground));
-  font-size: 13px;
-  margin-bottom: 10px;
-}
-.mono-summary dd {
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.035em;
-}
-.mono-summary > div:first-child dd {
-  font-size: 40px;
-  line-height: 1.1;
-}
 .mono-section-title {
   font-size: 16px;
   font-weight: 600;
   letter-spacing: -0.02em;
 }
 .mono-asset {
+  transition: border-color 180ms ease;
   border: 1px solid hsl(var(--border));
   border-radius: 18px;
   background: hsl(var(--card));
@@ -314,9 +293,6 @@ select {
 }
 .mono-asset:hover {
   border-color: hsl(var(--input));
-}
-.mono-asset {
-  transition: border-color 180ms ease;
 }
 .mono-identity {
   display: flex;
@@ -367,19 +343,6 @@ select {
   transition: transform 180ms ease;
 }
 @media (max-width: 640px) {
-  .mono-summary {
-    grid-template-columns: 1fr 1fr;
-    gap: 20px;
-  }
-  .mono-summary > div:first-child {
-    grid-column: 1 / -1;
-  }
-  .mono-summary > div:first-child dd {
-    font-size: 36px;
-  }
-  .mono-summary dd {
-    font-size: 21px;
-  }
   .mono-mark {
     width: 34px;
     height: 34px;
@@ -395,16 +358,7 @@ select {
   }
 }
 
-@media (max-width: 1023px) {
-  .mono-detail-summary > div:first-child {
-    grid-column: 1 / -1;
-    margin-bottom: 12px;
-  }
-}
 @media (max-width: 640px) {
-  .mono-detail-summary > div:not(:first-child) .number {
-    font-size: 16px;
-  }
   button,
   a[role="button"] {
     min-height: 44px;
@@ -539,9 +493,6 @@ select {
   [data-home-motion="pending"] .portfolio-draw {
     animation: none;
     clip-path: inset(-10% 100% -10% -2%);
-  }
-  [data-home-motion="visible"] .portfolio-draw {
-    animation: portfolio-line-reveal 1.8s ease-out both;
   }
   .home-art-scene[data-home-motion="visible"] .portfolio-art-source {
     animation: home-statement-arrive 0.9s cubic-bezier(0.22, 1, 0.36, 1) both;

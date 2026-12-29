@@ -49,7 +49,7 @@ export async function requireUserMembership(ctx: QueryCtx, user: Doc<"users">) {
     throw new ConvexError({ code: "INVALID_MEMBERSHIP" });
   }
 
-  return { membership, household };
+  return { membership, memberships, household };
 }
 
 export async function ensureUserProvisioned(

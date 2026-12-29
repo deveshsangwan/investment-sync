@@ -10,26 +10,28 @@ export function readMobileConfiguration(environment: {
     };
   }
 
+  let url: URL;
   try {
-    const url = new URL(convexUrl);
-    const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
-
-    if (
-      (url.protocol !== "https:" && !(isLocal && url.protocol === "http:")) ||
-      url.username ||
-      url.password ||
-      url.search ||
-      url.hash ||
-      url.pathname !== "/" ||
-      url.hostname.endsWith(".convex.site")
-    ) {
-      return {
-        error:
-          "EXPO_PUBLIC_CONVEX_URL must be a Convex deployment URL (HTTPS, or local HTTP).",
-      };
-    }
+    url = new URL(convexUrl);
   } catch {
     return { error: "EXPO_PUBLIC_CONVEX_URL must be a valid deployment URL." };
+  }
+
+  const isLocal = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
+
+  if (
+    (url.protocol !== "https:" && !(isLocal && url.protocol === "http:")) ||
+    url.username ||
+    url.password ||
+    url.search ||
+    url.hash ||
+    url.pathname !== "/" ||
+    url.hostname.endsWith(".convex.site")
+  ) {
+    return {
+      error:
+        "EXPO_PUBLIC_CONVEX_URL must be a Convex deployment URL (HTTPS, or local HTTP).",
+    };
   }
 
   if (
@@ -42,5 +44,5 @@ export function readMobileConfiguration(environment: {
     };
   }
 
-  return { convexUrl, clerkPublishableKey };
+  return { convexUrl: url.origin, clerkPublishableKey };
 }

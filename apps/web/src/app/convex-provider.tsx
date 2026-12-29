@@ -176,35 +176,13 @@ function RecoverableConvexProvider({
 
   return (
     <ConvexProviderWithClerk key={generation} client={client} useAuth={useAuth}>
-      <ProvisionAuthenticatedUser
+      <ProvisionCurrentUser
         onAuthenticationFailure={reportAuthenticationFailure}
         retryAuthentication={retryAuthentication}
       >
         {children}
-      </ProvisionAuthenticatedUser>
+      </ProvisionCurrentUser>
     </ConvexProviderWithClerk>
-  );
-}
-
-function ProvisionAuthenticatedUser({
-  children,
-  onAuthenticationFailure,
-  retryAuthentication,
-}: {
-  children: ReactNode;
-  onAuthenticationFailure: () => void;
-  retryAuthentication: () => void;
-}) {
-  const { isLoaded, userId } = useAuth();
-
-  return (
-    <ProvisionCurrentUser
-      key={isLoaded ? (userId ?? "signed-out") : "loading"}
-      onAuthenticationFailure={onAuthenticationFailure}
-      retryAuthentication={retryAuthentication}
-    >
-      {children}
-    </ProvisionCurrentUser>
   );
 }
 
@@ -231,14 +209,9 @@ function ProvisionCurrentUser({
   }, [hasAuthenticationFailure, onAuthenticationFailure]);
 
   useEffect(() => {
+    if (!clerkIsAuthenticated || isLoading || !isAuthenticated) return;
+
     let active = true;
-
-    if (!clerkIsAuthenticated || isLoading || !isAuthenticated) {
-      return () => {
-        active = false;
-      };
-    }
-
     void ensureCurrentUser()
       .then(() => {
         if (active) setStatus("ready");

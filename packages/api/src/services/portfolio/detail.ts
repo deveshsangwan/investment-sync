@@ -12,6 +12,7 @@ import {
 } from "@investment-sync/importers";
 import {
   assetClassSnapshotRows,
+  positionTotalsInInr,
   sourceSnapshotDates,
   historyByHoldingPositions,
   transactionsByHoldingPositions,
@@ -116,8 +117,7 @@ export async function buildHoldingDetail(ctx: PortfolioContext, id: string) {
     cashFlows: transactionsForHolding
       .filter((transaction) => !transaction.metadata.realizedSale)
       .map((transaction) => ({
-        date:
-          parseDate(transaction.tradeDate) ?? new Date(transaction.tradeDate),
+        date: new Date(transaction.tradeDate),
         amount: convertToInr(
           Number(transaction.amount),
           transaction.currency,
@@ -165,18 +165,12 @@ export async function buildHoldingDetail(ctx: PortfolioContext, id: string) {
       ...enrichedLatest,
       accountName: selected.accountName,
       provider: selected.provider,
-      instrumentName: selected.instrumentName,
-      symbol: selected.symbol,
-      assetClass: selected.assetClass,
       isin: selected.isin,
       exchange: selected.exchange,
       sourceXirr,
       xirr: resolvedXirr.xirr,
       xirrDataQuality: resolvedXirr.dataQuality,
       isCurrent,
-      currentValueInInr: latestCurrentValueInInr,
-      investedAmountInInr: enrichedLatest.investedAmountInInr,
-      pnlAmountInInr: enrichedLatest.pnlAmountInInr,
       portfolioWeight:
         portfolioCurrentValue === 0
           ? 0
@@ -291,26 +285,7 @@ export async function buildAssetClassDetail(
     );
     const point = {
       date: new Date(snapshotDate),
-      investedAmount: current.reduce(
-        (total, row) =>
-          total +
-          convertToInr(
-            Number(row.investedAmount),
-            row.currency,
-            usdInrRate?.rate,
-          ),
-        0,
-      ),
-      currentValue: current.reduce(
-        (total, row) =>
-          total +
-          convertToInr(
-            Number(row.currentValue),
-            row.currency,
-            usdInrRate?.rate,
-          ),
-        0,
-      ),
+      ...positionTotalsInInr(current, usdInrRate?.rate),
     };
     const index = assetClassValuations.findIndex(
       (value) => value.date.toISOString().slice(0, 10) === snapshotDate,
@@ -396,7 +371,7 @@ function resolvePositionXirr(
 
   return resolveHoldingXirr({
     cashFlows: positionTransactions.map((transaction) => ({
-      date: parseDate(transaction.tradeDate) ?? new Date(transaction.tradeDate),
+      date: new Date(transaction.tradeDate),
       amount: convertToInr(
         Number(transaction.amount),
         transaction.currency,
@@ -430,7 +405,7 @@ function valuationsFromSnapshotRows(
   return [...aggregateSnapshotTotalsByDate(rows, usdInrRate).entries()]
     .sort(([left], [right]) => left.localeCompare(right))
     .map(([snapshotDate, totals]) => ({
-      date: parseDate(snapshotDate) ?? new Date(snapshotDate),
+      date: new Date(snapshotDate),
       investedAmount: totals.investedAmount,
       currentValue: totals.currentValue,
     }));
@@ -446,7 +421,7 @@ function toPerformanceValuation(
   usdInrRate?: number,
 ): PerformanceValuationInput {
   return {
-    date: parseDate(point.snapshotDate) ?? new Date(point.snapshotDate),
+    date: new Date(point.snapshotDate),
     investedAmount: convertToInr(
       Number(point.investedAmount),
       point.currency,

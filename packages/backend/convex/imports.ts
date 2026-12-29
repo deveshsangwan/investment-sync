@@ -2,6 +2,7 @@ import {
   previewHoldingChanges,
   type PortfolioFact,
 } from "@investment-sync/portfolio-domain";
+import { accountPreferences } from "./model/accountVisibility";
 import { decodeFact } from "./model/portfolioEncoding";
 import { portfolioLimits, capacityError } from "./model/portfolioLimits";
 import { withMutationDiagnostics } from "./model/errors";
@@ -152,15 +153,8 @@ export const attachUpload = mutation({
         sizeBytes: metadata.size,
         contentHash: storageChecksumToHex(metadata.sha256),
       });
-      const attempt = await beginParse(ctx, batch);
-      await ctx.scheduler.runAfter(
-        0,
-        internal.actions.parseImport.parseImport,
-        {
-          batchId: batch._id,
-          attempt,
-        },
-      );
+      await beginParse(ctx, batch);
+
       return batch._id;
     }),
 });
@@ -194,14 +188,6 @@ export const retryParse = mutation({
           message: "Source file is no longer available",
         });
       const attempt = await beginParse(ctx, batch);
-      await ctx.scheduler.runAfter(
-        0,
-        internal.actions.parseImport.parseImport,
-        {
-          batchId,
-          attempt,
-        },
-      );
       await ctx.scheduler.runAfter(0, internal.importCleanup.obsoleteChunks, {
         batchId,
         beforeAttempt: attempt,
@@ -315,15 +301,7 @@ export const review = query({
       for (const fact of facts) existingFacts.push(decodeFact(fact.factJson));
     }
 
-    const accounts = await ctx.db
-      .query("accounts")
-      .withIndex("by_householdId_and_key", (q) =>
-        q.eq("householdId", batch.householdId),
-      )
-      .take(portfolioLimits.accounts + 1);
-    if (accounts.length > portfolioLimits.accounts)
-      capacityError("Household account capacity exceeded");
-
+    const accounts = await accountPreferences(ctx, { household });
     const preferences = new Map(
       accounts.map((account) => [account.key, account]),
     );

@@ -1,5 +1,10 @@
 import { v } from "convex/values";
-import { internalMutation, internalQuery } from "../_generated/server";
+import type { Id } from "../_generated/dataModel";
+import {
+  internalMutation,
+  internalQuery,
+  type MutationCtx,
+} from "../_generated/server";
 import { chunkRows, digest, parseRows, utf8Bytes } from "../model/importLimits";
 import { commitBatch } from "../model/publication";
 import { commitResultValidator } from "../model/portfolioValidators";
@@ -53,6 +58,30 @@ export function capacityRows(period: number) {
     },
   }));
   return parseRows(JSON.stringify([...holdings, ...valuations]));
+}
+
+export async function storeCapacityRows(
+  ctx: MutationCtx,
+  batchId: Id<"importBatches">,
+  rows: ReturnType<typeof parseRows>,
+) {
+  const manifest = [];
+  for (const [index, rowsJson] of chunkRows(rows).entries()) {
+    const entry = {
+      index,
+      count: parseRows(rowsJson).length,
+      bytes: utf8Bytes(rowsJson),
+      digest: digest(rowsJson),
+    };
+    await ctx.db.insert("importRowChunks", {
+      batchId,
+      attempt: 1,
+      rowsJson,
+      ...entry,
+    });
+    manifest.push(entry);
+  }
+  return manifest;
 }
 
 function requireDevelopmentFixture() {
@@ -119,22 +148,7 @@ export const prepare = internalMutation({
       status: "deleted",
       expiresAt: Date.now(),
     });
-    const manifest = [];
-    for (const [index, rowsJson] of chunkRows(rows).entries()) {
-      const entry = {
-        index,
-        count: parseRows(rowsJson).length,
-        bytes: utf8Bytes(rowsJson),
-        digest: digest(rowsJson),
-      };
-      await ctx.db.insert("importRowChunks", {
-        batchId,
-        attempt: 1,
-        rowsJson,
-        ...entry,
-      });
-      manifest.push(entry);
-    }
+    const manifest = await storeCapacityRows(ctx, batchId, rows);
     await ctx.db.patch("importBatches", batchId, { manifest });
     return {
       batchId,

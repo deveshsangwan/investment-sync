@@ -32,7 +32,6 @@ export function InstrumentMark({
   illustrative = false,
   variant,
 }: InstrumentLogoInput & {
-  symbol?: string | null;
   name: string;
   assetClass: string;
   size?: "row" | "detail";
@@ -111,11 +110,7 @@ export function InstrumentMark({
   );
 }
 
-function CompanyIllustration({
-  mark,
-}: {
-  mark: "microsoft" | "hdfc" | "icici";
-}) {
+function CompanyIllustration({ mark }: { mark: "microsoft" | "hdfc" }) {
   return (
     <svg viewBox="0 0 24 24" className="size-[72%]" aria-hidden="true">
       {mark === "microsoft" ? (
@@ -125,7 +120,7 @@ function CompanyIllustration({
           <path fill="#00A4EF" d="M1 13h10v10H1z" />
           <path fill="#FFB900" d="M13 13h10v10H13z" />
         </>
-      ) : mark === "hdfc" ? (
+      ) : (
         <>
           <path fill="#E52C3B" d="M1 1h22v22H1z" />
           <path fill="#FFFFFF" d="M5 5h14v14H5z" />
@@ -135,19 +130,6 @@ function CompanyIllustration({
             strokeWidth="2"
             d="M12 0v5m0 14v5M0 12h5m14 0h5"
           />
-        </>
-      ) : (
-        <>
-          <ellipse
-            fill="#B54421"
-            cx="12"
-            cy="12"
-            rx="10"
-            ry="11"
-            transform="rotate(28 12 12)"
-          />
-          <circle fill="#F7AA36" cx="15" cy="5" r="2.4" />
-          <path fill="#F7AA36" d="m11 9 5-1-4 10H7z" />
         </>
       )}
     </svg>

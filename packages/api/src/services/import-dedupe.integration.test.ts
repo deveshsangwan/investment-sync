@@ -6,6 +6,8 @@ import postgres from "postgres";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   commitImport,
+  publicImportError,
+  toImportError,
   runImportEffect,
   uploadAndProcessImport,
 } from "./import-service";
@@ -203,18 +205,19 @@ describeDb("duplicate source content integration", () => {
     expect(
       results.filter((result) => result.status === "fulfilled"),
     ).toHaveLength(1);
-    expect(
-      results.filter((result) => result.status === "rejected"),
-    ).toMatchObject([
-      {
-        reason: {
-          cause: {
-            code: "23505",
-            constraint_name: "import_batches_committed_file_parser_idx",
-          },
-        },
+    const failure = results.find((result) => result.status === "rejected");
+    if (!failure) throw new Error("Expected one committed duplicate");
+
+    expect(failure.reason).toMatchObject({
+      cause: {
+        code: "23505",
+        constraint_name: "import_batches_committed_file_parser_idx",
       },
-    ]);
+    });
+    expect(publicImportError(toImportError(failure.reason))).toMatchObject({
+      status: 409,
+      code: "DUPLICATE_IMPORT",
+    });
     expect(
       await first.db
         .select()

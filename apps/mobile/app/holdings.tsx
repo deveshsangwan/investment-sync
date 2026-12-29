@@ -1,21 +1,17 @@
 import Ionicons from "@expo/vector-icons/Ionicons";
-import { useMemo } from "react";
+import { type ComponentProps, useMemo } from "react";
 import { FlatList, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  formatStatementDate,
+  inrCurrency,
+  labelize,
+  percentage,
+} from "../src/format";
 import { PageHeader, StatePanel } from "../src/mobile-ui";
 import { type Theme, useTheme } from "../src/theme";
 import { api } from "@investment-sync/backend/api";
 import { useQuery } from "convex/react";
-
-const inrCurrency = new Intl.NumberFormat("en-IN", {
-  style: "currency",
-  currency: "INR",
-  maximumFractionDigits: 0,
-});
-
-const percentage = new Intl.NumberFormat("en-IN", {
-  maximumFractionDigits: 2,
-});
 
 export default function HoldingsScreen() {
   const positions = useQuery(api.portfolio.positions);
@@ -48,19 +44,13 @@ export default function HoldingsScreen() {
           )
         }
         renderItem={({ index, item }) => {
-          const pnl = item.pnlAmountInInr;
-          const returnTone =
-            pnl !== null && pnl > 0
-              ? styles.positive
-              : pnl !== null && pnl < 0
-                ? styles.negative
-                : styles.mutedReturn;
-          const returnColor =
-            pnl !== null && pnl > 0
-              ? theme.positive
-              : pnl !== null && pnl < 0
-                ? theme.negative
-                : theme.mutedForeground;
+          const pnl = item.pnlAmountInInr ?? 0;
+          const indicator: ComponentProps<typeof Ionicons> =
+            pnl > 0
+              ? { color: theme.positive, name: "arrow-up" }
+              : pnl < 0
+                ? { color: theme.negative, name: "arrow-down" }
+                : { color: theme.mutedForeground, name: "remove" };
           const name = item.symbol ?? item.instrumentName;
           const formattedReturn =
             item.pnlPercent === null
@@ -96,21 +86,13 @@ export default function HoldingsScreen() {
               </Text>
               <View style={styles.holdingFooter}>
                 <Text style={styles.date}>
-                  As of {formatDate(item.snapshotDate)}
+                  As of {formatStatementDate(item.snapshotDate)}
                 </Text>
                 <View style={styles.returnBlock}>
-                  <Ionicons
-                    color={returnColor}
-                    name={
-                      pnl !== null && pnl > 0
-                        ? "arrow-up"
-                        : pnl !== null && pnl < 0
-                          ? "arrow-down"
-                          : "remove"
-                    }
-                    size={13}
-                  />
-                  <Text style={[styles.returnValue, returnTone]}>
+                  <Ionicons {...indicator} size={13} />
+                  <Text
+                    style={[styles.returnValue, { color: indicator.color }]}
+                  >
                     {formattedReturn}
                   </Text>
                 </View>
@@ -139,20 +121,6 @@ function LoadingList({ styles }: { styles: ReturnType<typeof createStyles> }) {
       ))}
     </View>
   );
-}
-
-function labelize(value: string) {
-  return value
-    .replaceAll("_", " ")
-    .replace(/\b\w/g, (character) => character.toUpperCase());
-}
-
-function formatDate(value: string | Date) {
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(value));
 }
 
 function createStyles(theme: Theme) {
@@ -220,9 +188,6 @@ function createStyles(theme: Theme) {
       fontVariant: ["tabular-nums"],
       fontWeight: "700",
     },
-    positive: { color: theme.positive },
-    negative: { color: theme.negative },
-    mutedReturn: { color: theme.mutedForeground },
     loadingList: {
       backgroundColor: theme.surface,
       borderColor: theme.border,

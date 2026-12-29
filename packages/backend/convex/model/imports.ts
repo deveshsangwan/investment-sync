@@ -1,5 +1,6 @@
 import { importFailureMessage } from "../../src/errors";
 import { ConvexError } from "convex/values";
+import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
 import { requireCurrentMembership, requireOwner } from "./auth";
@@ -140,5 +141,10 @@ export async function beginParse(
     previewRowsJson: "[]",
     warnings: [],
   });
+  await ctx.scheduler.runAfter(0, internal.actions.parseImport.parseImport, {
+    batchId: batch._id,
+    attempt,
+  });
+
   return attempt;
 }

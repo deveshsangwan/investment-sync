@@ -1,20 +1,13 @@
 import { ConvexError, v } from "convex/values";
 import { mutation, query, type QueryCtx } from "./_generated/server";
 import { requireCurrentMembership, requireOwner } from "./model/auth";
-import { capacityError, portfolioLimits } from "./model/portfolioLimits";
+import { accountPreferences } from "./model/accountVisibility";
 import { requireApplicationWritesEnabled } from "./model/migrationFreeze";
 import { accountViewValidator } from "./model/portfolioValidators";
 
 async function listAccounts(ctx: QueryCtx, includeArchived: boolean) {
   const { household } = await requireCurrentMembership(ctx);
-  const accounts = await ctx.db
-    .query("accounts")
-    .withIndex("by_householdId_and_key", (index) =>
-      index.eq("householdId", household._id),
-    )
-    .take(portfolioLimits.accounts + 1);
-  if (accounts.length > portfolioLimits.accounts)
-    capacityError("Household account capacity exceeded");
+  const accounts = await accountPreferences(ctx, { household });
 
   return accounts
     .filter((account) => includeArchived || !account.isArchived)

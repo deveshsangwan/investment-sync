@@ -1,4 +1,4 @@
-import { and, asc, eq, inArray, ne, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, or, sql } from "drizzle-orm";
 import {
   accounts,
   holdingSnapshots,
@@ -27,6 +27,7 @@ import {
   ImportNotFoundError,
   ImportPersistenceError,
 } from "./import-errors";
+import { findCommittedDuplicate, importChunks } from "./import-persistence";
 import type { MembershipContext } from "./membership";
 import { clearHouseholdPortfolioCache } from "./portfolio-cache";
 import {
@@ -109,19 +110,13 @@ async function commitImportPromise(
       });
     }
     if (batch.fileHash && batch.parserVersion) {
-      const [duplicate] = await db
-        .select({ id: importBatches.id })
-        .from(importBatches)
-        .where(
-          and(
-            eq(importBatches.householdId, membership.householdId),
-            eq(importBatches.fileHash, batch.fileHash),
-            eq(importBatches.parserVersion, batch.parserVersion),
-            eq(importBatches.status, "committed"),
-            ne(importBatches.id, importBatchId),
-          ),
-        )
-        .limit(1);
+      const duplicate = await findCommittedDuplicate(
+        db,
+        membership.householdId,
+        batch.fileHash,
+        batch.parserVersion,
+      );
+
       if (duplicate) throw duplicateImportError();
     }
 
@@ -224,10 +219,10 @@ async function commitImportPromise(
         },
       ];
     });
-    if (declarationValues.length > 0) {
+    for (const chunk of importChunks(declarationValues)) {
       assertSourceWritesAllowed();
 
-      await db.insert(sourceSnapshots).values(declarationValues);
+      await db.insert(sourceSnapshots).values(chunk);
     }
 
     const holdingValues = parsedRows.flatMap(({ payload }) => {
@@ -247,8 +242,7 @@ async function commitImportPromise(
           ),
           importBatchId,
           sourceType: payload.sourceType,
-          snapshotDate:
-            payload.sourceDate ?? batch.uploadedAt.toISOString().slice(0, 10),
+          snapshotDate: payload.sourceDate ?? fallbackDate,
           quantity: payload.quantity?.toString(),
           investedAmount: payload.investedAmount.toString(),
           currentValue: payload.currentValue.toString(),
@@ -260,12 +254,10 @@ async function commitImportPromise(
       ];
     });
 
-    if (holdingValues.length > 0) {
-      assertSourceWritesAllowed();
-
-      await db
+    await upsertImportRows(holdingValues, (chunk) => {
+      return db
         .insert(holdingSnapshots)
-        .values(holdingValues)
+        .values(chunk)
         .onConflictDoUpdate({
           target: [
             holdingSnapshots.householdId,
@@ -290,8 +282,9 @@ async function commitImportPromise(
             excluded.source_type = 'nps_csv'
               or ${holdingSnapshots.sourceType} <> 'nps_csv'
           `,
-        });
-    }
+        })
+        .returning({ id: holdingSnapshots.id });
+    });
 
     const saleOccurrences = new Map<string, number>();
     const transactionValues = parsedRows.flatMap(({ payload }) => {
@@ -339,12 +332,10 @@ async function commitImportPromise(
       ];
     });
 
-    if (transactionValues.length > 0) {
-      assertSourceWritesAllowed();
-
+    await upsertImportRows(transactionValues, (chunk) => {
       // Drizzle requires column targets for its upsert API; this index includes expressions.
-      await db.execute(sql`
-        ${db.insert(transactions).values(transactionValues).getSQL()}
+      return db.execute<{ id: string }>(sql`
+        ${db.insert(transactions).values(chunk).getSQL()}
         on conflict (household_id, account_id, instrument_id, trade_date, type,
           (case when metadata->'realizedSale' is not null then 0::numeric else amount end), currency,
           (coalesce(metadata->>'realizedSaleIdentity', '')))
@@ -354,8 +345,9 @@ async function commitImportPromise(
           quantity = excluded.quantity,
           price = excluded.price,
           metadata = excluded.metadata
+        returning id
       `);
-    }
+    });
 
     const valuationValues = parsedRows.flatMap(({ payload }) => {
       if (payload.kind !== "valuation") return [];
@@ -374,12 +366,10 @@ async function commitImportPromise(
       ];
     });
 
-    if (valuationValues.length > 0) {
-      assertSourceWritesAllowed();
-
-      await db
+    await upsertImportRows(valuationValues, (chunk) => {
+      return db
         .insert(portfolioValuations)
-        .values(valuationValues)
+        .values(chunk)
         .onConflictDoUpdate({
           target: [
             portfolioValuations.householdId,
@@ -392,18 +382,17 @@ async function commitImportPromise(
             currency: sql`excluded.currency`,
             metadata: sql`excluded.metadata`,
           },
-        });
-    }
+        })
+        .returning({ id: portfolioValuations.id });
+    });
 
     const committedRowIds = parsedRows.map((row) => row.id);
     assertSourceWritesAllowed();
 
-    if (committedRowIds.length > 0) {
-      await db
-        .update(importRows)
-        .set({ isCommitted: true })
-        .where(inArray(importRows.id, committedRowIds));
-    }
+    await db
+      .update(importRows)
+      .set({ isCommitted: true })
+      .where(inArray(importRows.id, committedRowIds));
 
     assertSourceWritesAllowed();
 
@@ -427,6 +416,29 @@ async function commitImportPromise(
   return { committed };
 }
 
+async function upsertImportRows<T>(
+  rows: T[],
+  upsert: (chunk: T[]) => Promise<{ id: string }[]>,
+) {
+  const affectedIds = new Set<string>();
+
+  for (const chunk of importChunks(rows)) {
+    assertSourceWritesAllowed();
+
+    // PostgreSQL rejects two updates of one target in a single upsert. Preserve
+    // that rollback when the conflicting rows land in different statements.
+    for (const { id } of await upsert(chunk)) {
+      if (affectedIds.has(id)) {
+        throw new ImportPersistenceError({
+          message: "Import operation failed",
+        });
+      }
+
+      affectedIds.add(id);
+    }
+  }
+}
+
 type InstrumentImportRow = NormalizedHoldingRow | NormalizedTransactionRow;
 type AccountImportRow =
   | InstrumentImportRow
@@ -441,30 +453,35 @@ async function ensureAccounts(
   householdId: string,
   rows: AccountImportRow[],
 ): Promise<Map<string, string>> {
-  const existing = await db
-    .select({
-      id: accounts.id,
-      name: accounts.name,
-      provider: accounts.provider,
-    })
-    .from(accounts)
-    .where(eq(accounts.householdId, householdId))
-    .orderBy(asc(accounts.createdAt), asc(accounts.id));
-  const existingByKey = new Map(
-    existing.map((account) => [accountIdentityKey(account), account.id]),
-  );
+  async function loadAccountIds() {
+    const existing = await db
+      .select({
+        id: accounts.id,
+        name: accounts.name,
+        provider: accounts.provider,
+      })
+      .from(accounts)
+      .where(eq(accounts.householdId, householdId))
+      .orderBy(asc(accounts.createdAt), asc(accounts.id));
+
+    return new Map(
+      existing.map((account) => [accountIdentityKey(account), account.id]),
+    );
+  }
+
+  const existingByKey = await loadAccountIds();
   const missing = uniqueByKey(
     rows.filter((row) => !existingByKey.has(accountKey(row))),
     accountKey,
   );
 
-  if (missing.length > 0) {
+  for (const chunk of importChunks(missing)) {
     assertSourceWritesAllowed();
 
     await db
       .insert(accounts)
       .values(
-        missing.map((row) => ({
+        chunk.map((row) => ({
           householdId,
           name: row.accountName.trim(),
           provider: row.provider.trim(),
@@ -475,23 +492,7 @@ async function ensureAccounts(
       .onConflictDoNothing();
   }
 
-  const allAccounts = await db
-    .select({
-      id: accounts.id,
-      name: accounts.name,
-      provider: accounts.provider,
-    })
-    .from(accounts)
-    .where(eq(accounts.householdId, householdId))
-    .orderBy(asc(accounts.createdAt), asc(accounts.id));
-  const ids = new Map(
-    allAccounts.map((account) => [accountIdentityKey(account), account.id]),
-  );
-
-  for (const row of rows) {
-    requiredMapValue(ids, accountKey(row), "account");
-  }
-  return ids;
+  return loadAccountIds();
 }
 
 async function ensureInstruments(
@@ -511,35 +512,40 @@ async function ensureInstruments(
   );
   if (identities.length === 0) return new Map();
 
-  const existing = await db
-    .select({
-      id: instruments.id,
-      name: instruments.name,
-      symbol: instruments.symbol,
-      assetClass: instruments.assetClass,
-      currency: instruments.currency,
-    })
-    .from(instruments)
-    .where(instrumentIdentityWhere(identities))
-    .orderBy(asc(instruments.createdAt), asc(instruments.id));
-  const existingByKey = new Map(
-    existing.map((instrument) => [
-      instrumentIdentityKey(instrument),
-      instrument.id,
-    ]),
-  );
+  async function loadInstrumentIds() {
+    const existing = await db
+      .select({
+        id: instruments.id,
+        name: instruments.name,
+        symbol: instruments.symbol,
+        assetClass: instruments.assetClass,
+        currency: instruments.currency,
+      })
+      .from(instruments)
+      .where(instrumentIdentityWhere(identities))
+      .orderBy(asc(instruments.createdAt), asc(instruments.id));
+
+    return new Map(
+      existing.map((instrument) => [
+        instrumentIdentityKey(instrument),
+        instrument.id,
+      ]),
+    );
+  }
+
+  const existingByKey = await loadInstrumentIds();
   const missing = uniqueByKey(
     rows.filter((row) => !existingByKey.has(instrumentKey(row))),
     instrumentKey,
   );
 
-  if (missing.length > 0) {
+  for (const chunk of importChunks(missing)) {
     assertSourceWritesAllowed();
 
     await db
       .insert(instruments)
       .values(
-        missing.map((row) => ({
+        chunk.map((row) => ({
           name: row.instrumentName.trim(),
           symbol: cleanOptionalText(row.symbol),
           isin: "isin" in row ? cleanOptionalText(row.isin) : undefined,
@@ -550,28 +556,7 @@ async function ensureInstruments(
       .onConflictDoNothing();
   }
 
-  const batchInstruments = await db
-    .select({
-      id: instruments.id,
-      name: instruments.name,
-      symbol: instruments.symbol,
-      assetClass: instruments.assetClass,
-      currency: instruments.currency,
-    })
-    .from(instruments)
-    .where(instrumentIdentityWhere(identities))
-    .orderBy(asc(instruments.createdAt), asc(instruments.id));
-  const ids = new Map(
-    batchInstruments.map((instrument) => [
-      instrumentIdentityKey(instrument),
-      instrument.id,
-    ]),
-  );
-
-  for (const row of rows) {
-    requiredMapValue(ids, instrumentKey(row), "instrument");
-  }
-  return ids;
+  return loadInstrumentIds();
 }
 
 function accountKey(row: AccountImportRow): string {
@@ -590,25 +575,46 @@ function instrumentKey(row: InstrumentImportRow): string {
   });
 }
 
-function instrumentIdentityWhere(identities: InstrumentIdentity[]): SQL {
-  const conditions = identities
-    .map((identity) => {
-      const identityCondition = identity.symbol
-        ? eq(sql<string>`upper(trim(${instruments.symbol}))`, identity.symbol)
-        : and(
+function instrumentIdentityWhere(identities: InstrumentIdentity[]) {
+  // One parameter per identity keeps a 25,000-row lookup within the driver limit.
+  const groups = new Map<
+    string,
+    {
+      assetClass: InstrumentIdentity["assetClass"];
+      currency: InstrumentIdentity["currency"];
+      symbols: string[];
+      names: string[];
+    }
+  >();
+
+  for (const { assetClass, currency, symbol, name } of identities) {
+    const key = `${assetClass}|${currency}`;
+    let group = groups.get(key);
+
+    if (!group) {
+      group = { assetClass, currency, symbols: [], names: [] };
+      groups.set(key, group);
+    }
+
+    if (symbol) group.symbols.push(symbol);
+    else group.names.push(name);
+  }
+
+  return or(
+    ...Array.from(groups.values(), ({ assetClass, currency, symbols, names }) =>
+      and(
+        eq(instruments.assetClass, assetClass),
+        eq(instruments.currency, currency),
+        or(
+          inArray(sql`upper(trim(${instruments.symbol}))`, symbols),
+          and(
             sql`nullif(trim(${instruments.symbol}), '') is null`,
-            eq(sql<string>`lower(trim(${instruments.name}))`, identity.name),
-          );
-
-      return and(
-        eq(instruments.assetClass, identity.assetClass),
-        eq(instruments.currency, identity.currency),
-        identityCondition,
-      );
-    })
-    .filter((condition): condition is SQL => Boolean(condition));
-
-  return or(...conditions) ?? sql`false`;
+            inArray(sql`lower(trim(${instruments.name}))`, names),
+          ),
+        ),
+      ),
+    ),
+  );
 }
 
 function cleanOptionalText(value: string | undefined): string | undefined {

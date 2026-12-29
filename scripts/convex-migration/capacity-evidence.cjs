@@ -12,6 +12,12 @@ function evaluateCapacityEvidence({ runId, postgres, storage, dispositions }) {
   );
   const coherentProfile = coherentLargestProfile(postgres, storage);
   const transportProfile = largestAvailableTransportProfile(storage);
+  if (
+    transportProfile &&
+    ceiling(transportProfile.compressedBytes, 1.5, 262_144) > 4 * 1024 * 1024
+  )
+    compatibilityErrors.push("insufficient_transport_headroom");
+
   const evidenceReady =
     compatibilityErrors.length === 0 &&
     storage.status === "complete" &&
@@ -124,6 +130,13 @@ function collectFindings(postgres, storage) {
   return findings;
 }
 
+function isCount(value) {
+  return Number.isSafeInteger(value) && value >= 0;
+}
+function isPositiveCount(value) {
+  return isCount(value) && value > 0;
+}
+
 function coherentLargestProfile(postgres, storage) {
   const persisted = postgres.largestBatch;
   if (
@@ -132,8 +145,21 @@ function coherentLargestProfile(postgres, storage) {
     !persisted.sourceType ||
     !Array.isArray(persisted.rowKindCounts) ||
     !Array.isArray(persisted.currencyCounts) ||
-    !Number.isFinite(persisted.projectedFactWritesLowerBound) ||
-    !Number.isFinite(persisted.projectedReadModelWritesLowerBound)
+    ![persisted.normalizedRows, persisted.normalizedSerializedBytes].every(
+      isPositiveCount,
+    ) ||
+    ![
+      persisted.distinctAccounts,
+      persisted.distinctInstruments,
+      persisted.projectedFactWritesLowerBound,
+      persisted.projectedReadModelWritesLowerBound,
+    ].every(isCount) ||
+    ![persisted.currencyCounts, persisted.rowKindCounts].every(
+      (groups) =>
+        groups.every((group) => isPositiveCount(group.count)) &&
+        groups.reduce((total, group) => total + group.count, 0) ===
+          persisted.normalizedRows,
+    )
   ) {
     return null;
   }
@@ -166,11 +192,13 @@ function largestAvailableTransportProfile(storage) {
 
   const availableFiles = (storage.files ?? []).filter(
     (file) =>
-      file.availability === "available" &&
-      file.parseStatus === "parsed" &&
-      Number.isFinite(file.downloadedBytes),
+      file.availability === "available" && file.parseStatus === "parsed",
   );
-  if (availableFiles.length === 0) return null;
+  if (
+    !availableFiles.length ||
+    !availableFiles.every((file) => isPositiveCount(file.downloadedBytes))
+  )
+    return null;
 
   const largest = availableFiles.reduce((current, file) =>
     file.downloadedBytes > current.downloadedBytes ? file : current,
@@ -180,10 +208,7 @@ function largestAvailableTransportProfile(storage) {
 
 function candidateCeilings(profile, transportProfile = profile) {
   return {
-    compressedBytes: Math.min(
-      ceiling(transportProfile.compressedBytes, 1.5, 262_144),
-      4 * 1024 * 1024,
-    ),
+    compressedBytes: ceiling(transportProfile.compressedBytes, 1.5, 262_144),
     normalizedRows: ceiling(profile.normalizedRows, 1.5, 100),
     normalizedSerializedBytes: ceiling(
       profile.normalizedSerializedBytes,
@@ -225,7 +250,7 @@ function pendingBreakdown(groups) {
 }
 
 function ceiling(value, multiplier, unit) {
-  if (!Number.isFinite(value) || value < 0) return 0;
+  if (!isPositiveCount(value)) throw new Error("Invalid inventory metric");
   return Math.ceil((value * multiplier) / unit) * unit;
 }
 
