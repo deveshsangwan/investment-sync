@@ -10,20 +10,7 @@ import {
 } from "lucide-react";
 import { useCachedQuery } from "@/app/query-cache-provider";
 import { EmptyState } from "@/components/portfolio-ui";
-import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
-
-export function SetupRequired() {
-  return (
-    <Alert className="mb-4 border-amber-500/30 bg-amber-500/10">
-      <AlertTitle>Portfolio data is not connected</AlertTitle>
-      <AlertDescription>
-        Ask a workspace administrator to finish the data connection, then try
-        again.
-      </AlertDescription>
-    </Alert>
-  );
-}
 
 export function EmptyPortfolio() {
   const current = useCachedQuery(api.users.current);

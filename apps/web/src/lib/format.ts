@@ -22,12 +22,8 @@ export function formatInr(value: number) {
   return inrCurrency.format(value);
 }
 
-export function formatUsd(value: number) {
-  return usdCurrency.format(value);
-}
-
 export function formatCurrency(value: number, currency?: string | null) {
-  if (currency === "USD") return formatUsd(value);
+  if (currency === "USD") return usdCurrency.format(value);
   return formatInr(value);
 }
 
@@ -67,11 +63,14 @@ export function labelize(value: string) {
     other: "Other assets",
   };
 
-  if (assetLabels[value]) return assetLabels[value];
+  const label = Object.hasOwn(assetLabels, value)
+    ? assetLabels[value]
+    : undefined;
 
-  return value
-    .replaceAll("_", " ")
-    .replace(/\b\w/g, (match) => match.toUpperCase());
+  return (
+    label ??
+    value.replaceAll("_", " ").replace(/\b\w/g, (match) => match.toUpperCase())
+  );
 }
 
 export function formatDate(value: string | number | Date) {
@@ -126,11 +125,6 @@ export function npsSchemeLabel(code: string) {
   return labels[code] ?? `Scheme ${code}`;
 }
 
-export function trendWidth(value: number, values: number[]) {
-  const max = Math.max(...values, 1);
-  return Math.max(6, Math.round((value / max) * 100));
-}
-
 const inrPrecise = new Intl.NumberFormat("en-IN", {
   style: "currency",
   currency: "INR",
@@ -176,7 +170,6 @@ export function formatUnitPrice(value: number, currency?: string | null) {
   return (currency === "USD" ? usdUnitPrice : inrUnitPrice).format(value);
 }
 
-/** "1 row", "1,100 rows". */
 export function formatCount(count: number, noun: string) {
   return `${count.toLocaleString("en-IN")} ${noun}${count === 1 ? "" : "s"}`;
 }

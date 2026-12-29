@@ -27,7 +27,14 @@ function fixture(name: string) {
 async function signIn(page: Page, subject = "e2e_owner") {
   await page.goto("/uploads");
   await page.getByRole("button", { name: subject, exact: true }).click();
-  await expect(page.getByText("Loading import permissions")).toBeHidden();
+  const permissions =
+    subject === "e2e_viewer"
+      ? page.getByText("Only household owners can import files", {
+          exact: true,
+        })
+      : page.getByRole("button", { name: "Browse files", exact: true });
+
+  await expect(permissions).toBeVisible();
 }
 async function review(page: Page, file = fixture("tickertape stock")) {
   await page.locator('input[type="file"]').setInputFiles(file);
@@ -85,9 +92,7 @@ test("signed identity uploads, parses, reviews, commits and sees exact multi-acc
   await apply(page);
   await expect(importAnotherButton(otherTab)).toBeVisible();
   await otherTab.close();
-  await page
-    .getByRole("button", { name: "Import another", exact: true })
-    .click();
+  await importAnotherButton(page).click();
   await review(page, fixture("tickertape mutual fund"));
   await apply(page);
   await page.getByRole("link", { name: "View portfolio", exact: true }).click();
@@ -309,9 +314,9 @@ test("viewer sees history but upload and commit are rejected by the actual backe
   page,
 }) => {
   await signIn(page, "e2e_viewer");
-  await expect(
-    page.getByText("Only household owners can import files"),
-  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Browse files" })).toHaveCount(
+    0,
+  );
   await page.getByRole("link", { name: "Dashboard", exact: true }).click();
   await expect(
     page.getByRole("region", { name: "Portfolio summary" }),
@@ -326,24 +331,30 @@ test("viewer sees history but upload and commit are rejected by the actual backe
   ).toHaveCount(0);
 
   const client = await clientFor("e2e_viewer");
+  const ownerRequired = { data: { code: "NOT_FOUND" } };
   await expect(
     client.mutation(api.imports.createUpload, {
       fileName: "fake.csv",
       sizeBytes: 1,
     }),
-  ).rejects.toThrow();
+  ).rejects.toMatchObject(ownerRequired);
   const history = await client.query(api.imports.list, {
     paginationOpts: { cursor: null, numItems: 20 },
   });
   const batch = history.page.find((item) => item.status === "parsed");
   if (!batch)
     throw new Error("Expected duplicate parsed batch from previous scenario");
+  const owner = await clientFor("e2e_owner");
+  await expect(
+    owner.mutation(api.imports.commit, { batchId: batch.id }),
+  ).rejects.toMatchObject({ data: { code: "DUPLICATE_IMPORT" } });
+
   await expect(
     client.query(api.imports.review, { batchId: batch.id }),
-  ).rejects.toThrow();
+  ).rejects.toMatchObject(ownerRequired);
   await expect(
     client.mutation(api.imports.commit, { batchId: batch.id }),
-  ).rejects.toThrow();
+  ).rejects.toMatchObject(ownerRequired);
 });
 
 test("storage transport failure is visible and a second real upload recovers", async ({
@@ -417,18 +428,26 @@ test("owner manages archived accounts and email-bound invitations while shared v
     )?.accountName,
   ).toBe("Shared stock account");
 
+  async function createInvitation() {
+    await page
+      .getByRole("button", { name: "Create invitation link", exact: true })
+      .click();
+    const field = page.getByLabel("Invitation link", { exact: true });
+    await expect(field).toBeVisible();
+    const link = await field.inputValue();
+    const token = new URLSearchParams(new URL(link).hash.slice(1)).get(
+      "invite",
+    );
+
+    if (!token) throw new Error("Missing generated test token");
+
+    return { link, token };
+  }
+
   await page
     .getByLabel("Invitee email", { exact: true })
     .fill("e2e_other@example.invalid");
-  await page
-    .getByRole("button", { name: "Create invitation link", exact: true })
-    .click();
-  await expect(
-    page.getByLabel("Invitation link", { exact: true }),
-  ).toBeVisible();
-  const revokedLink = await page
-    .getByLabel("Invitation link", { exact: true })
-    .inputValue();
+  const { token: revokedToken } = await createInvitation();
   await page
     .getByRole("listitem")
     .filter({ hasText: "e2e_other@example.invalid" })
@@ -439,25 +458,13 @@ test("owner manages archived accounts and email-bound invitations while shared v
   ).toBeVisible();
   const other = await clientFor("e2e_other");
   const originalHousehold = await other.query(api.users.current, {});
-  const revokedToken = new URLSearchParams(
-    new URL(revokedLink).hash.slice(1),
-  ).get("invite");
-  if (!revokedToken) throw new Error("Missing generated test token");
+  const invalidInvite = { data: { code: "INVALID_INVITE" } };
   await expect(
     other.mutation(api.households.acceptInvite, { token: revokedToken }),
-  ).rejects.toThrow();
-  await page
-    .getByRole("button", { name: "Create invitation link", exact: true })
-    .click();
-  await expect(
-    page.getByLabel("Invitation link", { exact: true }),
-  ).toBeVisible();
-  const link = await page
-    .getByLabel("Invitation link", { exact: true })
-    .inputValue();
-  const token = new URLSearchParams(new URL(link).hash.slice(1)).get("invite");
-  if (!token) throw new Error("Missing generated test token");
+  ).rejects.toMatchObject(invalidInvite);
 
+  const { link, token } = await createInvitation();
+  expect(token).not.toBe(revokedToken);
   const context = await browser.newContext();
   const sharedPage = await context.newPage();
   try {
@@ -491,10 +498,10 @@ test("owner manages archived accounts and email-bound invitations while shared v
         accountKey: sharedAccount.id,
         isArchived: true,
       }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject({ data: { code: "NOT_FOUND" } });
     await expect(
       other.mutation(api.households.acceptInvite, { token }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject(invalidInvite);
 
     await sharedPage
       .getByRole("button", { name: /My Portfolio \(owner\)/ })
@@ -529,7 +536,7 @@ test("owner manages archived accounts and email-bound invitations while shared v
     ).toBeVisible();
     await expect(
       other.mutation(api.households.acceptInvite, { token }),
-    ).rejects.toThrow();
+    ).rejects.toMatchObject(invalidInvite);
 
     const nextOwner = page
       .getByRole("listitem")
@@ -572,41 +579,46 @@ test("owner manages archived accounts and email-bound invitations while shared v
 test("reported sale lots survive sole-position liquidation, overlap, reentry and empty reports on real Convex", async ({
   page,
 }) => {
+  function vestedUpload(report: ReturnType<typeof vestedWorkbook>) {
+    return {
+      name: report.fileName,
+      mimeType:
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+      buffer: Buffer.from(report.content),
+    };
+  }
+
+  const partialSales = [
+    [
+      "FAKE",
+      "2025-02-15",
+      "2024-01-01",
+      "1.5",
+      "30",
+      "15",
+      "15",
+      "fake-execution",
+      "fake-lot-1",
+    ],
+    [
+      "FAKE",
+      "2025-02-15",
+      "2024-02-01",
+      "0.5",
+      "10",
+      "7",
+      "3",
+      "fake-execution",
+      "fake-lot-2",
+    ],
+  ];
   const workbook = vestedWorkbook({
     holdings: [["FAKE", "8", "80", "96", "16"]],
-    sales: [
-      [
-        "FAKE",
-        "2025-02-15",
-        "2024-01-01",
-        "1.5",
-        "30",
-        "15",
-        "15",
-        "fake-execution",
-        "fake-lot-1",
-      ],
-      [
-        "FAKE",
-        "2025-02-15",
-        "2024-02-01",
-        "0.5",
-        "10",
-        "7",
-        "3",
-        "fake-execution",
-        "fake-lot-2",
-      ],
-    ],
+    sales: partialSales,
     summary: [["FAKE", "2", "40", "22", "18"]],
   });
   await signIn(page, "e2e_sales");
-  await review(page, {
-    name: workbook.fileName,
-    mimeType:
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    buffer: Buffer.from(workbook.content),
-  });
+  await review(page, vestedUpload(workbook));
   await page.getByRole("button", { name: "View all file rows" }).click();
   await expect(
     page.getByText("Complete snapshot", { exact: true }),
@@ -666,38 +678,12 @@ test("reported sale lots survive sole-position liquidation, overlap, reentry and
       await importAnotherButton(page).click();
     }
 
-    await review(page, {
-      name: report.fileName,
-      mimeType:
-        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-      buffer: Buffer.from(report.content),
-    });
+    await review(page, vestedUpload(report));
     await apply(page);
   }
 
   const sales = [
-    [
-      "FAKE",
-      "2025-02-15",
-      "2024-01-01",
-      "1.5",
-      "30",
-      "15",
-      "15",
-      "fake-execution",
-      "fake-lot-1",
-    ],
-    [
-      "FAKE",
-      "2025-02-15",
-      "2024-02-01",
-      "0.5",
-      "10",
-      "7",
-      "3",
-      "fake-execution",
-      "fake-lot-2",
-    ],
+    ...partialSales,
     [
       "FAKE",
       "2025-02-16",
@@ -779,12 +765,7 @@ test("reported sale lots survive sole-position liquidation, overlap, reentry and
 
   const empty = vestedWorkbook({ holdings: [] });
   await importAnotherButton(page).click();
-  await review(page, {
-    name: empty.fileName,
-    mimeType:
-      "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    buffer: Buffer.from(empty.content),
-  });
+  await review(page, vestedUpload(empty));
   await expect(page.getByText("1 holding will be marked exited")).toBeVisible();
   await expect(
     page.getByText("Complete snapshot", { exact: true }),

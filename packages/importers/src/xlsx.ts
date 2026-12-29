@@ -28,41 +28,24 @@ import {
   type RequiredColumns,
 } from "./utils";
 
-interface WorkbookContext {
-  workbook: XLSX.WorkBook;
-  rowsBySheet: Map<string, unknown[][]>;
+function readWorkbook(file: ImportFile, preserveFormulaStubs = false) {
+  return XLSX.read(file.content, {
+    type: "buffer",
+    cellDates: true,
+    sheetStubs: preserveFormulaStubs,
+  });
 }
 
-function createWorkbookContext(
-  file: ImportFile,
-  preserveFormulaStubs = false,
-): WorkbookContext {
-  return {
-    workbook: XLSX.read(file.content, {
-      type: "buffer",
-      cellDates: true,
-      sheetStubs: preserveFormulaStubs,
-    }),
-    rowsBySheet: new Map(),
-  };
-}
+function workbookRows(workbook: XLSX.WorkBook, sheetName: string) {
+  const sheet = workbook.Sheets[sheetName];
 
-function workbookRows(
-  context: WorkbookContext,
-  sheetName: string,
-): unknown[][] {
-  const cached = context.rowsBySheet.get(sheetName);
-  if (cached) return cached;
-
-  const sheet = context.workbook.Sheets[sheetName];
   if (!sheet) return [];
-  const rows = XLSX.utils.sheet_to_json<unknown[]>(sheet, {
+
+  return XLSX.utils.sheet_to_json<unknown[]>(sheet, {
     header: 1,
     raw: true,
     defval: "",
   });
-  context.rowsBySheet.set(sheetName, rows);
-  return rows;
 }
 
 export const vestedDrivewealthImporter: PortfolioImporter = {
@@ -94,9 +77,9 @@ export const vestedDrivewealthImporter: PortfolioImporter = {
     };
   },
   parse(file: ImportFile): ParseResult {
-    const workbook = createWorkbookContext(file, true);
+    const workbook = readWorkbook(file, true);
     const vestedSheet = (name: string) => {
-      const matches = workbook.workbook.SheetNames.filter(
+      const matches = workbook.SheetNames.filter(
         (sheet) => sheet.trim() === name,
       );
       if (matches.length > 1)
@@ -107,7 +90,7 @@ export const vestedDrivewealthImporter: PortfolioImporter = {
     const vestedRows = (name: string) =>
       workbookRows(workbook, vestedSheet(name));
     const holdings = parseVestedUnrealizedSheet(
-      workbook.workbook.Sheets[vestedSheet("Unrealized P&L - Summary")],
+      workbook.Sheets[vestedSheet("Unrealized P&L - Summary")],
     );
 
     const sales = parseVestedSales(
@@ -177,7 +160,7 @@ export const investmentPortfolioWorkbookImporter: PortfolioImporter = {
     };
   },
   parse(file: ImportFile, options): ParseResult {
-    const workbook = createWorkbookContext(file);
+    const workbook = readWorkbook(file);
     const rows = workbookRows(workbook, INVESTMENT_PORTFOLIO_SUMMARY_SHEET);
     const headerRow = findHeaderRow(rows, [
       "Date",
@@ -195,7 +178,6 @@ export const investmentPortfolioWorkbookImporter: PortfolioImporter = {
       .flatMap((row): NormalizedImportRow[] => {
         const record = objectFromRow(headers, row);
         const assetType = toStringValue(record["asset type"]).trim();
-        if (!assetType) return [];
         if (assetType.toLowerCase() === "total") {
           const valuationDate = toIsoDate(record.date);
           if (!valuationDate) return [];
@@ -258,18 +240,13 @@ const STOCK_INVESTMENTS_COLUMNS = {
 } satisfies RequiredColumns;
 
 function parseStockInvestments(
-  workbook: WorkbookContext,
+  workbook: XLSX.WorkBook,
   initialDate?: string,
 ): NormalizedHoldingRow[] {
   const rows = workbookRows(workbook, "Stock Investments");
   if (rows.length === 0) return [];
-  // ponytail: anchor on "Security" alone. Adding a money column as a second
-  // anchor turns a renamed money column into a silent skip, which is the exact
-  // data loss this parser exists to prevent; with one anchor it throws a named
-  // missing-column error instead. The cost is that a preamble cell like
-  // "Security allocation" could win the header search and throw a confusing
-  // error -- loud and rare, so accepted. Score candidate rows by matched
-  // columns if a real workbook ever hits it.
+  // A single anchor lets requireColumns report renamed money columns
+  // instead of silently skipping every holding on the sheet.
   const headerRow = requireHeaderRow(rows, ["Security"], "Stock Investments");
 
   const headers = rows[headerRow] ?? [];
@@ -282,10 +259,7 @@ function parseStockInvestments(
       pick(record, STOCK_INVESTMENTS_COLUMNS.Security),
     ).trim();
 
-    // A row that names a holding is never a date separator. Checking the
-    // mapped column rather than row[0] alone keeps a reordered sheet whose
-    // first column is money (2024 parses as a date) from silently dropping it.
-    const date = symbol ? undefined : toIsoDate(row[0]);
+    const date = sectionDate(row);
     if (date) {
       sourceDate = date;
       return [];
@@ -308,8 +282,7 @@ function parseStockInvestments(
       );
     }
 
-    // Both amounts explicitly zero means a template or aggregate row, not a
-    // holding. Keeping these would create junk instruments and accounts.
+    // A zero pair marks a template or aggregate row across all named sheets.
     if (investedAmount === 0 && currentValue === 0) return [];
 
     return [
@@ -372,13 +345,11 @@ const MUTUAL_FUNDS_COLUMNS = {
 } satisfies RequiredColumns;
 
 function parseMutualFunds(
-  workbook: WorkbookContext,
+  workbook: XLSX.WorkBook,
   initialDate?: string,
 ): NormalizedHoldingRow[] {
   const rows = workbookRows(workbook, "Mutual Funds");
   if (rows.length === 0) return [];
-  // ponytail: same "Fund Name" anchor + explicit requireColumns split as
-  // Stock Investments above — see the comment there for the tradeoff.
   const headerRow = requireHeaderRow(rows, ["Fund Name"], "Mutual Funds");
 
   const headers = rows[headerRow] ?? [];
@@ -391,7 +362,7 @@ function parseMutualFunds(
       pick(record, MUTUAL_FUNDS_COLUMNS["Fund Name"]),
     ).trim();
 
-    const date = fundName ? undefined : toIsoDate(row[0]);
+    const date = sectionDate(row);
     if (date) {
       sourceDate = date;
       return [];
@@ -412,8 +383,6 @@ function parseMutualFunds(
       );
     }
 
-    // Both amounts explicitly zero means a template or aggregate row, not a
-    // holding. Keeping these would create junk instruments and accounts.
     if (investedAmount === 0 && currentValue === 0) return [];
 
     return [
@@ -462,7 +431,7 @@ const NPS_COLUMNS = {
 } satisfies RequiredColumns;
 
 function parseNps(
-  workbook: WorkbookContext,
+  workbook: XLSX.WorkBook,
   initialDate?: string,
 ): NormalizedHoldingRow[] {
   const rows = workbookRows(workbook, "NPS");
@@ -541,7 +510,7 @@ function parseNps(
 }
 
 function parseUlips(
-  workbook: WorkbookContext,
+  workbook: XLSX.WorkBook,
   initialDate?: string,
 ): NormalizedHoldingRow[] {
   return parseSimpleSectionHoldings({
@@ -551,15 +520,12 @@ function parseUlips(
     assetClass: "ulip",
     currency: "INR",
     sourceSheet: "ULIPS",
-    nameAliases: ["name"],
-    investedAliases: ["invested"],
     currentAliases: ["current value"],
-    pnlAliases: ["returns"],
   });
 }
 
 function parseCrypto(
-  workbook: WorkbookContext,
+  workbook: XLSX.WorkBook,
   initialDate?: string,
 ): NormalizedHoldingRow[] {
   return parseSimpleSectionHoldings({
@@ -572,16 +538,13 @@ function parseCrypto(
     // OTHER made INR totals depend on unsupported currencies passing through.
     currency: "INR",
     sourceSheet: "Crypto",
-    nameAliases: ["name"],
     quantityAliases: ["units"],
-    investedAliases: ["invested"],
     currentAliases: ["total asset value"],
-    pnlAliases: ["returns"],
   });
 }
 
 function parseUsStocks(
-  workbook: WorkbookContext,
+  workbook: XLSX.WorkBook,
   initialDate?: string,
 ): NormalizedHoldingRow[] {
   return parseSimpleSectionHoldings({
@@ -591,11 +554,8 @@ function parseUsStocks(
     assetClass: "us_stock",
     currency: "USD",
     sourceSheet: "US stocks",
-    nameAliases: ["name"],
     quantityAliases: ["quantity"],
-    investedAliases: ["invested"],
     currentAliases: ["current value"],
-    pnlAliases: ["returns"],
     pnlPercentAliases: ["%"],
     symbolFromName: true,
   });
@@ -608,11 +568,8 @@ function parseSimpleSectionHoldings({
   assetClass,
   currency,
   sourceSheet,
-  nameAliases,
   quantityAliases,
-  investedAliases,
   currentAliases,
-  pnlAliases,
   pnlPercentAliases,
   symbolFromName,
 }: {
@@ -622,16 +579,16 @@ function parseSimpleSectionHoldings({
   assetClass: AssetClass;
   currency: Currency;
   sourceSheet: string;
-  nameAliases: string[];
   quantityAliases?: string[];
-  investedAliases: string[];
   currentAliases: string[];
-  pnlAliases?: string[];
   pnlPercentAliases?: string[];
   symbolFromName?: boolean;
 }): NormalizedHoldingRow[] {
   if (rows.length === 0) return [];
-  // These sheets have no leading title rows, so the header is always row 0.
+  const nameAliases = ["name"];
+  const investedAliases = ["invested"];
+  const pnlAliases = ["returns"];
+
   const headers = rows[0] ?? [];
   requireColumns(
     headers,
@@ -648,7 +605,7 @@ function parseSimpleSectionHoldings({
     const record = objectFromRow(headers, row);
     const instrumentName = toStringValue(pick(record, nameAliases)).trim();
 
-    const date = instrumentName ? undefined : toIsoDate(row[0]);
+    const date = sectionDate(row);
     if (date) {
       sourceDate = date;
       return [];
@@ -665,8 +622,6 @@ function parseSimpleSectionHoldings({
       );
     }
 
-    // Both amounts explicitly zero means a template or aggregate row, not a
-    // holding. Keeping these would create junk instruments and accounts.
     if (investedAmount === 0 && currentValue === 0) return [];
 
     return [
@@ -686,9 +641,7 @@ function parseSimpleSectionHoldings({
             : undefined,
           investedAmount,
           currentValue,
-          pnlAmount: pnlAliases
-            ? parseNumber(pick(record, pnlAliases))
-            : undefined,
+          pnlAmount: parseNumber(pick(record, pnlAliases)),
           pnlPercent: pnlPercentAliases
             ? parseNumber(pick(record, pnlPercentAliases))
             : undefined,
@@ -698,11 +651,27 @@ function parseSimpleSectionHoldings({
           quantity: quantityAliases ? pick(record, quantityAliases) : undefined,
           investedAmount: pick(record, investedAliases),
           currentValue: pick(record, currentAliases),
-          pnlAmount: pnlAliases ? pick(record, pnlAliases) : undefined,
+          pnlAmount: pick(record, pnlAliases),
         },
       ),
     ];
   });
+}
+
+function sectionDate(row: unknown[]) {
+  // A date marker can occupy the name column. A first-column price or
+  // instrument can also look like a date, but will have values beside it.
+  const first = row[0];
+
+  if (
+    !(first instanceof Date) &&
+    (typeof first !== "string" || /^\s*\d+\s*$/.test(first))
+  )
+    return undefined;
+  if (row.some((cell, index) => index > 0 && toStringValue(cell).trim()))
+    return undefined;
+
+  return toIsoDate(first);
 }
 
 function firstPortfolioDate(

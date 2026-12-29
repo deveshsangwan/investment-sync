@@ -1,35 +1,48 @@
-import { adaptLegacyRow, financialFields } from "./exact-adapter";
+import { financialFields } from "./exact-adapter";
 import {
   exactNormalizedImportRowSchema,
+  type ExactNormalizedImportRow,
   type ExactParseResult,
 } from "./exact-types";
 import {
   FinancialDecimal,
+  decimalFromLegacyNumber,
   canonicalizeDecimal,
   parseSourceDecimal,
 } from "./numeric";
 import { getSourceDecimals } from "./source-decimals";
-import type { ParseResult } from "./types";
+import { legacySourceMetadata } from "./source";
+import { normalizedImportRowSchema, type ParseResult } from "./types";
 
 export function preserveParsedDecimals(result: ParseResult): ExactParseResult {
   const rows = result.rows.map((row) => {
-    const exact = adaptLegacyRow(row);
-    const values: Record<string, unknown> = { ...exact };
+    const numericProvenance: ExactNormalizedImportRow["numericProvenance"] = {};
+    const values: Record<string, unknown> = {
+      ...normalizedImportRowSchema.parse(row),
+      source: legacySourceMetadata(row),
+      numericProvenance,
+    };
     const raw = getSourceDecimals(row);
     if (!raw)
       throw new Error("Parser did not retain its source financial cells");
 
     for (const field of financialFields) {
+      if (field === "investedAmount" && row.sourceType === "nps_csv") continue;
+
       const decimal = parseSourceDecimal(raw[field]);
-      if (values[field] === undefined && decimal === undefined) continue;
+      const value = values[field];
 
       if (decimal !== undefined) {
         values[field] = decimal;
-        exact.numericProvenance[field] = "source_decimal";
-      } else if (typeof raw[field] === "number") {
-        exact.numericProvenance[field] = "xlsx_float64";
-      } else if (values[field] === "0") {
-        exact.numericProvenance[field] = "default";
+        numericProvenance[field] = "source_decimal";
+      } else if (typeof value === "number") {
+        values[field] = decimalFromLegacyNumber(value);
+        numericProvenance[field] =
+          typeof raw[field] === "number"
+            ? "xlsx_float64"
+            : value === 0
+              ? "default"
+              : "legacy_float64";
       }
     }
 
@@ -45,7 +58,7 @@ export function preserveParsedDecimals(result: ParseResult): ExactParseResult {
       values.investedAmount = canonicalizeDecimal(
         new FinancialDecimal(contribution).minus(withdrawal).toFixed(),
       );
-      exact.numericProvenance.investedAmount = "derived_decimal";
+      numericProvenance.investedAmount = "derived_decimal";
     }
 
     return exactNormalizedImportRowSchema.parse(values);

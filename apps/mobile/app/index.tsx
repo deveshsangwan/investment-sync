@@ -3,20 +3,16 @@ import { useRouter } from "expo-router";
 import { useMemo } from "react";
 import { ScrollView, StyleSheet, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import {
+  formatStatementDate,
+  inrCurrency,
+  labelize,
+  percentage,
+} from "../src/format";
 import { AppButton, PageHeader } from "../src/mobile-ui";
 import { type Theme, useTheme } from "../src/theme";
 import { api } from "@investment-sync/backend/api";
 import { useQuery } from "convex/react";
-
-const currency = new Intl.NumberFormat("en-IN", {
-  style: "currency",
-  currency: "INR",
-  maximumFractionDigits: 0,
-});
-
-const percentage = new Intl.NumberFormat("en-IN", {
-  maximumFractionDigits: 2,
-});
 
 export default function DashboardScreen() {
   const router = useRouter();
@@ -34,7 +30,7 @@ export default function DashboardScreen() {
         <PageHeader
           description={
             summary?.asOfDate
-              ? `As of ${formatDate(summary.asOfDate)}`
+              ? `As of ${formatStatementDate(summary.asOfDate)}`
               : "Latest committed positions"
           }
           eyebrow="Household portfolio"
@@ -52,19 +48,19 @@ export default function DashboardScreen() {
                 numberOfLines={1}
                 style={styles.heroValue}
               >
-                {currency.format(summary.currentValue)}
+                {inrCurrency.format(summary.currentValue)}
               </Text>
               <View style={styles.heroStats}>
                 <Metric
                   label="Invested"
                   styles={styles}
-                  value={currency.format(summary.investedAmount)}
+                  value={inrCurrency.format(summary.investedAmount)}
                 />
                 <Metric
                   label="Gain / loss"
                   styles={styles}
                   tone={summary.pnlAmount >= 0 ? "positive" : "negative"}
-                  value={currency.format(summary.pnlAmount)}
+                  value={inrCurrency.format(summary.pnlAmount)}
                 />
                 <Metric
                   label="Return"
@@ -99,7 +95,7 @@ export default function DashboardScreen() {
                           {labelize(item.assetClass)}
                         </Text>
                         <Text style={styles.rowMeta}>
-                          {currency.format(item.currentValue)}
+                          {inrCurrency.format(item.currentValue)}
                         </Text>
                       </View>
                       <Text style={styles.rowValue}>
@@ -176,20 +172,6 @@ function LoadingPanel({ styles }: { styles: ReturnType<typeof createStyles> }) {
       </View>
     </View>
   );
-}
-
-function labelize(value: string) {
-  return value
-    .replaceAll("_", " ")
-    .replace(/\b\w/g, (character) => character.toUpperCase());
-}
-
-function formatDate(value: string | Date) {
-  return new Intl.DateTimeFormat("en-IN", {
-    day: "2-digit",
-    month: "short",
-    year: "numeric",
-  }).format(new Date(value));
 }
 
 function createStyles(theme: Theme) {

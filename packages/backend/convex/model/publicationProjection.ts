@@ -4,6 +4,8 @@ import type {
   TransactionFact,
 } from "@investment-sync/portfolio-domain";
 import type { AssetClass } from "@investment-sync/importers/types";
+import type { Id } from "../_generated/dataModel";
+import type { QueryCtx } from "../_generated/server";
 import { capacityError, checkedJson, portfolioLimits } from "./portfolioLimits";
 
 type HistoryRecord = {
@@ -214,4 +216,61 @@ function retainedCreationOrder(fact: HoldingFact) {
     return undefined;
 
   return order;
+}
+
+export const projectionTables = [
+  "portfolioPositions",
+  "portfolioHistoryScopes",
+  "portfolioHistoryFacts",
+  "portfolioSummaries",
+  "assetClassSummaries",
+  "portfolioTimeline",
+  "publicationReceipts",
+] as const;
+
+export function projectionRange(
+  ctx: QueryCtx,
+  versionId: Id<"portfolioVersions">,
+  table: (typeof projectionTables)[number],
+) {
+  switch (table) {
+    case "portfolioHistoryFacts":
+      return ctx.db
+        .query(table)
+        .withIndex("by_versionId_and_key", (q) => q.eq("versionId", versionId));
+    case "portfolioHistoryScopes":
+      return ctx.db
+        .query(table)
+        .withIndex("by_versionId_and_key_and_index", (q) =>
+          q.eq("versionId", versionId),
+        );
+    case "portfolioPositions":
+      return ctx.db
+        .query(table)
+        .withIndex("by_versionId_and_positionKey", (q) =>
+          q.eq("versionId", versionId),
+        );
+    case "portfolioSummaries":
+      return ctx.db
+        .query(table)
+        .withIndex("by_versionId", (q) => q.eq("versionId", versionId));
+    case "assetClassSummaries":
+      return ctx.db
+        .query(table)
+        .withIndex("by_versionId_and_assetClass", (q) =>
+          q.eq("versionId", versionId),
+        );
+    case "portfolioTimeline":
+      return ctx.db
+        .query(table)
+        .withIndex("by_versionId_and_assetClass_and_date", (q) =>
+          q.eq("versionId", versionId),
+        );
+    case "publicationReceipts":
+      return ctx.db
+        .query(table)
+        .withIndex("by_versionId_and_stage_and_index", (q) =>
+          q.eq("versionId", versionId),
+        );
+  }
 }

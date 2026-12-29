@@ -1,7 +1,4 @@
-import {
-  valuePortfolioPublication,
-  type PortfolioProjection,
-} from "@investment-sync/portfolio-domain";
+import { valuePortfolioPublication } from "@investment-sync/portfolio-domain";
 import { v } from "convex/values";
 import { internalQuery } from "./_generated/server";
 import {
@@ -11,6 +8,7 @@ import {
 } from "./model/migration";
 import {
   assetClassProjection,
+  emptyProjection,
   holdingDetailProjection,
   overviewProjection,
   positionsProjection,
@@ -76,23 +74,13 @@ export const portfolioView = internalQuery({
         "Active migration portfolio belongs to another household",
       );
     const active = version ? { household, version } : null;
-    const empty: PortfolioProjection = {
-      projectorVersion: "portfolio-v1",
-      asOfDate: null,
-      positions: [],
-      totals: [],
-      assetClasses: [],
-      timeline: [],
-      hasExplicitValuations: false,
-      valuations: [],
-      cashFlows: [],
-    };
+
     try {
       switch (args.view) {
         case "overview": {
           const projection = active
             ? (await overviewProjection(ctx, active)).projection
-            : empty;
+            : emptyProjection();
           return JSON.stringify(
             valuePortfolioPublication(projection, args.quote, {
               view: "overview",
@@ -102,7 +90,7 @@ export const portfolioView = internalQuery({
         case "positions": {
           const projection = active
             ? (await positionsProjection(ctx, active)).projection
-            : empty;
+            : emptyProjection();
           return JSON.stringify(
             valuePortfolioPublication(projection, args.quote, {
               view: "positions",
@@ -132,7 +120,7 @@ export const portfolioView = internalQuery({
           const projection = active
             ? (await assetClassProjection(ctx, active, args.assetClass))
                 .projection
-            : empty;
+            : emptyProjection();
           return JSON.stringify(
             valuePortfolioPublication(projection, args.quote, {
               view: "assetClassDetail",

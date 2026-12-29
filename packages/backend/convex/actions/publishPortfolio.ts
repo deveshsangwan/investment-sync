@@ -21,7 +21,7 @@ import { portfolioLimits } from "../model/portfolioLimits";
 import { projectionRecords } from "../model/publicationProjection";
 import {
   publicationLimits,
-  publicationPayloadChunks,
+  publicationPackets,
 } from "../model/publicationStages";
 
 export const publishPortfolio = internalAction({
@@ -158,10 +158,7 @@ export const publishPortfolio = internalAction({
           "Resulting household history exceeds the supported publication capacity",
         );
 
-      const records = {
-        ...projectionRecords(publication.projection),
-        facts: publication.factsToPersist,
-      };
+      const records = projectionRecords(publication.projection);
       if (process.env.APP_ENV === "development")
         console.info(
           "portfolio.builder.metrics",
@@ -177,53 +174,24 @@ export const publishPortfolio = internalAction({
             byteLimit: portfolioLimits.householdFactBytes,
           }),
         );
-      const packets = [];
-      for (const stage of [
-        "history",
-        "positions",
-        "scopes",
-        "summary",
-        "assets",
-        "timeline",
-        "facts",
-      ] as const) {
-        const chunks = publicationPayloadChunks(
-          records[stage],
-          stage === "scopes"
-            ? records.scopes.map((scope) => scope.historyKeys.length)
-            : undefined,
-        );
-        for (const [index, chunk] of chunks.entries())
-          packets.push({
-            stage,
-            index,
-            ...chunk,
-            bytes: utf8Bytes(chunk.payloadJson),
-            digest: digest(chunk.payloadJson),
-          });
-      }
+      const { packets, manifest } = publicationPackets(
+        records,
+        publication.factsToPersist,
+      );
       if (packets.length > publicationLimits.receipts)
         throw new ConvexError("Publication manifest capacity exceeded");
       await ctx.runMutation(internal.publicationWorkers.seal, {
         ...args,
-        manifest: packets.map(({ stage, index, count, bytes, digest }) => ({
-          stage,
-          index,
-          count,
-          bytes,
-          digest,
-        })),
+        manifest,
         publicationDigest: publication.digest,
         factCount: publication.facts.length,
         currentCount: publication.reconciliation.currentCount,
         exitedCount: publication.reconciliation.exitedCount,
       });
-      for (const { stage, index, payloadJson } of packets)
+      for (const packet of packets)
         await ctx.runMutation(internal.publicationWorkers.stage, {
           ...args,
-          stage,
-          index,
-          payloadJson,
+          ...packet,
         });
       await ctx.runMutation(internal.publicationWorkers.finalize, args);
     } catch (error) {

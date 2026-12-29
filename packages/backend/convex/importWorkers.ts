@@ -8,6 +8,7 @@ import {
   validateIdentityCapacity,
 } from "./model/importLimits";
 import { currentAttempt, readVerifiedRows, sourceFile } from "./model/imports";
+import { isDuplicateImport } from "./model/publication";
 import { manifestEntry } from "./model/importValidators";
 
 export const parseInput = internalQuery({
@@ -144,20 +145,13 @@ export const finishParse = internalMutation({
       utf8Bytes(JSON.stringify(args.warnings)) > 16384
     )
       throw new ConvexError("Import capacity exceeded");
-    const rows = await readVerifiedRows(ctx, { ...batch, ...args });
+    const parsedBatch = { ...batch, ...args };
+    const rows = await readVerifiedRows(ctx, parsedBatch);
     validateIdentityCapacity(rows);
     const file = await sourceFile(ctx, batch._id);
     if (file.contentHash !== args.contentHash)
       throw new ConvexError("Source file checksum mismatch");
-    const duplicate = await ctx.db
-      .query("importDedupeKeys")
-      .withIndex("by_householdId_and_key", (q) =>
-        q
-          .eq("householdId", batch.householdId)
-          .eq("key", `${args.contentHash}:${args.parserVersion}`),
-      )
-      .unique();
-    if (duplicate)
+    if (await isDuplicateImport(ctx, parsedBatch))
       throw new ConvexError(
         "This file and parser version have already been committed",
       );

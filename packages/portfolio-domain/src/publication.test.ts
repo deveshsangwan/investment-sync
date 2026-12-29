@@ -7,7 +7,11 @@ import type {
   NormalizedTransactionRow,
 } from "@investment-sync/importers";
 import {
+  accountKey,
   buildPortfolioPublication,
+  canonicalDecimal,
+  decimalToDisplayNumber,
+  sourceGroupKey,
   visibleAccountProjection,
   valuePortfolioPublication,
   type PortfolioFact,
@@ -79,8 +83,6 @@ function manualPolicy(overrides: Partial<NormalizedHoldingRow> = {}) {
     assetClass: "ulip",
     ...overrides,
   });
-
-  if (row.kind !== "holding") throw new Error("Expected a holding");
 
   return {
     ...row,
@@ -418,19 +420,38 @@ describe("portfolio publication", () => {
       2,
     );
     const result = valuePortfolioPublication(corrected.projection);
+    const correctedKey = accountKey({
+      provider: "HDFC Life",
+      accountName: "HDFC Life",
+    });
 
     expect(result.positions.current).toHaveLength(1);
     expect(result.positions.current[0]).toMatchObject({
+      accountId: correctedKey,
+      accountName: "HDFC Life",
       provider: "HDFC Life",
       instrumentName: "Corrected name",
       currentValue: "130",
       snapshotDate: "2025-03-01",
     });
     expect(result.holdingDetails[0]?.holding).toMatchObject({
+      accountId: correctedKey,
+      accountName: "HDFC Life",
       provider: "HDFC Life",
       instrumentName: "Corrected name",
       currentValue: "130",
     });
+    const history = corrected.projection.positions[0]?.history;
+    expect(history).toHaveLength(2);
+    for (const fact of history ?? []) {
+      expect(fact.accountKey).toBe(correctedKey);
+      expect(fact.sourceGroupKey).toBe(sourceGroupKey(fact.row));
+    }
+    expect(
+      visibleAccountProjection(corrected.projection, new Set([correctedKey]))
+        .positions,
+    ).toEqual([]);
+    expect(corrected.identifiedFacts[0]).toEqual(original.identifiedFacts[0]);
     expect(corrected.facts[0]).toEqual(original.facts[0]);
     expect(corrected.facts[0]?.row).toMatchObject({
       provider: "Bajaj Life",
@@ -491,11 +512,17 @@ describe("portfolio publication", () => {
     });
     expect(detail?.history).toHaveLength(1);
   });
+  it("canonicalizes source decimals before converting to display numbers", () => {
+    expect(canonicalDecimal("+001.2300e2")).toBe("123");
+    expect(decimalToDisplayNumber("-0.0100")).toBe(-0.01);
+    expect(() => decimalToDisplayNumber("1e-300")).toThrow(
+      "supported source range",
+    );
+  });
+
   it("publishes exact native totals and keeps raw source precision", () => {
     const first = holding();
     const second = holding({ symbol: "BETA", instrumentName: "BETA" });
-    if (first.kind !== "holding" || second.kind !== "holding")
-      throw new Error("Expected holdings");
 
     const publication = publish([
       { ...first, currentValue: "9007199254740993.12345" },
@@ -704,7 +731,6 @@ describe("portfolio publication", () => {
     "rejects values beyond effective Postgres numeric capacity: %j",
     (overrides) => {
       const row = holding();
-      if (row.kind !== "holding") throw new Error("Expected holding");
 
       expect(() => publish([{ ...row, ...overrides }])).toThrow("capacity");
     },
@@ -1104,7 +1130,6 @@ describe("portfolio publication", () => {
 
   it("rejects invalid source dates and conflicting provenance", () => {
     const invalid = holding();
-    if (invalid.kind !== "holding") throw new Error("Expected holding");
     expect(() => publish([{ ...invalid, sourceDate: "2025-02-30" }])).toThrow(
       "Invalid financial date",
     );
@@ -1145,7 +1170,6 @@ it("reprocesses execution lots with corrected reported proceeds and keeps exact 
       },
     },
   });
-  if (sale.kind !== "transaction") throw new Error("Expected sale");
   const first = publish([holding(), { ...sale, amount: "10.12345" }]);
   const second = publish(
     [
@@ -1192,7 +1216,6 @@ it("retains SQL sale occurrences split across batches by overlapping upserts", (
       },
     },
   });
-  if (lot.kind !== "transaction") throw new Error("Expected sale");
   const first = publish([
     holding(),
     {
@@ -1237,7 +1260,6 @@ it("matches idless SQL sale identity after numeric rounding and exact source rep
       },
     },
   });
-  if (row.kind !== "transaction") throw new Error("Expected sale");
   const storedIdentity = JSON.stringify([realizedSaleIdentity(row), 1]);
   const first = publish([
     holding(),
@@ -1328,7 +1350,31 @@ it("uses the latest visible date after archival regardless of indexed position o
     ...original.projection,
     positions: [...original.projection.positions].reverse(),
   };
+  const visible = visibleAccountProjection(
+    reordered,
+    new Set([archivedAccount]),
+  );
+  const { summary, timeline } = valuePortfolioPublication(visible, undefined, {
+    view: "overview",
+  });
+
+  expect(summary.asOfDate).toBe("2025-04-01");
   expect(
-    visibleAccountProjection(reordered, new Set([archivedAccount])).asOfDate,
-  ).toBe("2025-04-01");
+    timeline.map((point) => [point.snapshotDate, point.currentValue]),
+  ).toEqual([
+    ["2025-03-01", 120],
+    ["2025-04-01", 240],
+  ]);
+});
+
+it("does not invent observations when every account is archived", () => {
+  const { projection } = publish([holding()]);
+  const hidden = new Set(
+    projection.positions.map((position) => position.holding.accountKey),
+  );
+  const visible = visibleAccountProjection(projection, hidden);
+
+  expect(visible.asOfDate).toBeNull();
+  expect(visible.timeline).toEqual([]);
+  expect(visible.assetClasses[0]?.timeline).toEqual([]);
 });

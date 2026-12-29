@@ -21,15 +21,37 @@ const mask = "••••••";
  */
 const listeners = new Set<() => void>();
 
+let tabPreference: boolean | undefined;
+
+function notifyListeners() {
+  for (const listener of listeners) listener();
+}
+
+function onStorage(event: StorageEvent) {
+  if (event.key !== storageKey && event.key !== null) return;
+
+  tabPreference = undefined;
+  notifyListeners();
+}
+
 function subscribe(listener: () => void) {
+  if (listeners.size === 0) window.addEventListener("storage", onStorage);
   listeners.add(listener);
+
   return () => {
     listeners.delete(listener);
+    if (listeners.size === 0) window.removeEventListener("storage", onStorage);
   };
 }
 
 function readStoredPreference() {
-  return window.localStorage.getItem(storageKey) === "true";
+  if (tabPreference !== undefined) return tabPreference;
+
+  try {
+    return window.localStorage.getItem(storageKey) === "true";
+  } catch {
+    return true;
+  }
 }
 
 function amountsAreHiddenOnServer() {
@@ -44,8 +66,16 @@ export function useAmountsVisibility() {
   );
 
   const toggle = useCallback(() => {
-    window.localStorage.setItem(storageKey, String(!readStoredPreference()));
-    for (const listener of listeners) listener();
+    const hidden = !readStoredPreference();
+
+    try {
+      window.localStorage.setItem(storageKey, String(hidden));
+      tabPreference = undefined;
+    } catch {
+      tabPreference = hidden;
+    }
+
+    notifyListeners();
   }, []);
 
   return { isHidden, toggle };

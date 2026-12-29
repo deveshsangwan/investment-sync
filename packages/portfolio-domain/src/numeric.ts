@@ -1,13 +1,10 @@
 import {
-  canonicalizeDecimal,
+  canonicalizeDecimal as canonicalDecimal,
   decimalToDisplayNumber as toDisplay,
   FinancialDecimal,
 } from "@investment-sync/importers/numeric";
-export { FinancialDecimal };
 
-export function canonicalDecimal(value: string): string {
-  return canonicalizeDecimal(value);
-}
+export { canonicalDecimal, FinancialDecimal };
 
 export function decimalToDisplayNumber(value: string): number {
   return toDisplay(canonicalDecimal(value));

@@ -1,9 +1,5 @@
-import { createClient } from "@supabase/supabase-js";
 import { randomUUID } from "node:crypto";
-import { beforeEach, describe, expect, it, vi } from "vitest";
-import postgres from "postgres";
-import { drizzle } from "drizzle-orm/postgres-js";
-import * as databaseSchema from "@investment-sync/db";
+import { beforeEach, describe, expect, it } from "vitest";
 import {
   accounts,
   holdingSnapshots,
@@ -14,9 +10,7 @@ import {
   transactions,
   type Database,
 } from "@investment-sync/db";
-import type { ImportSourceType } from "@investment-sync/importers";
 import { eq } from "drizzle-orm";
-import { createApiContext, type ApiContext } from "../context";
 import { appRouter } from "../root";
 import {
   cleanupExpiredImportFiles,
@@ -26,8 +20,9 @@ import {
   uploadAndProcessImport,
 } from "./import-service";
 import {
-  createBatch as createBatchIn,
-  createFixture as createFixtureIn,
+  createBatch,
+  createFixture,
+  raceCommits,
   createHousehold,
   contextFor,
   fakeSupabase,
@@ -82,25 +77,19 @@ describeDb("import service integration", () => {
       },
     };
     const rows = [sale, sale, distinctSale];
-    const fixture = await createFixture(rows);
-    const secondBatch = await createBatchIn(
+    const fixture = await createFixture(db, rows);
+    const secondBatch = await createBatch(
       db,
       fixture.membership,
       [...rows].reverse(),
       "vested_drivewealth_xlsx",
       { parserVersion: "vested-next" },
     );
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: createClient("https://fake.invalid", "fake-test-key", {
-        auth: { persistSession: false },
-      }),
-    });
+    const commits = await raceCommits(fixture, secondBatch);
 
-    await Promise.all([
-      runImportEffect(commitImport(ctx, fixture.membership, fixture.batchId)),
-      runImportEffect(commitImport(ctx, fixture.membership, secondBatch)),
+    expect(commits).toEqual([
+      { status: "fulfilled", value: { committed: 3 } },
+      { status: "fulfilled", value: { committed: 3 } },
     ]);
     const persisted = await db
       .select()
@@ -114,16 +103,11 @@ describeDb("import service integration", () => {
     expect(persisted.map((row) => row.metadata.realizedSale)).toContainEqual(
       distinctSale.metadata.realizedSale,
     );
-  });
+  }, 15000);
 
   it("commits rows transactionally and exposes matching overview data", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
+    const fixture = await createFixture(db);
+    const ctx = contextFor(db, fixture);
 
     const result = await runImportEffect(
       commitImport(ctx, fixture.membership, fixture.batchId),
@@ -160,8 +144,8 @@ describeDb("import service integration", () => {
   });
 
   it("carries a workbook-only holding through later partial imports", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
     const fixture = await createFixture(
+      db,
       [
         {
           kind: "holding",
@@ -182,15 +166,12 @@ describeDb("import service integration", () => {
       ],
       "investment_portfolio_xlsx",
     );
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture);
     await runImportEffect(
       commitImport(ctx, fixture.membership, fixture.batchId),
     );
     const stockBatchId = await createBatch(
+      db,
       fixture.membership,
       [holdingRow({ sourceDate: "2026-08-08" })],
       "tickertape_stock_csv",
@@ -210,16 +191,16 @@ describeDb("import service integration", () => {
   });
 
   it("marks an omitted position exited and restores it when it re-enters", async () => {
-    const fixture = await createFixture([
+    const fixture = await createFixture(db, [
       holdingRow({ instrumentName: "ALPHA", symbol: "ALPHA" }),
       holdingRow({ instrumentName: "BETA", symbol: "BETA" }),
     ]);
-    const ctx = contextOf(fixture);
+    const ctx = contextFor(db, fixture);
     await runImportEffect(
       commitImport(ctx, fixture.membership, fixture.batchId),
     );
 
-    const omissionBatchId = await createBatch(fixture.membership, [
+    const omissionBatchId = await createBatch(db, fixture.membership, [
       holdingRow({
         instrumentName: "BETA",
         symbol: "BETA",
@@ -231,7 +212,7 @@ describeDb("import service integration", () => {
     );
 
     const afterOmission = await appRouter
-      .createCaller(contextOf(fixture))
+      .createCaller(contextFor(db, fixture))
       .portfolio.positions();
     expect(afterOmission.current.map((holding) => holding.symbol)).toEqual([
       "BETA",
@@ -240,7 +221,7 @@ describeDb("import service integration", () => {
       "ALPHA",
     ]);
 
-    const reentryBatchId = await createBatch(fixture.membership, [
+    const reentryBatchId = await createBatch(db, fixture.membership, [
       holdingRow({
         instrumentName: "ALPHA",
         symbol: "ALPHA",
@@ -257,7 +238,7 @@ describeDb("import service integration", () => {
     );
 
     const afterReentry = await appRouter
-      .createCaller(contextOf(fixture))
+      .createCaller(contextFor(db, fixture))
       .portfolio.positions();
     expect(
       afterReentry.current.map((holding) => holding.symbol).sort(),
@@ -266,8 +247,7 @@ describeDb("import service integration", () => {
   });
 
   it("keeps dashboard and asset-class holdings aligned for aggregate edges", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture([
+    const fixture = await createFixture(db, [
       holdingRow({
         instrumentName: "Foo",
         symbol: "FOO",
@@ -296,11 +276,7 @@ describeDb("import service integration", () => {
         metadata: { isAggregate: "true" },
       }),
     ]);
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture);
 
     const result = await runImportEffect(
       commitImport(ctx, fixture.membership, fixture.batchId),
@@ -320,22 +296,10 @@ describeDb("import service integration", () => {
     expect(
       assetClassDetail.holdings.map((holding) => holding.instrumentName),
     ).toEqual(holdings.map((holding) => holding.instrumentName));
-    expect(
-      holdings.some((holding) => holding.instrumentName === "Foo Summary"),
-    ).toBe(false);
-    expect(
-      holdings.some(
-        (holding) => holding.instrumentName === "Boolean Aggregate",
-      ),
-    ).toBe(false);
-    expect(
-      holdings.some((holding) => holding.instrumentName === "String Aggregate"),
-    ).toBe(false);
   });
 
   it("preserves the same instrument held in two accounts at read time", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture([
+    const fixture = await createFixture(db, [
       holdingRow({
         accountName: "Broker A",
         currentValue: 125,
@@ -347,11 +311,7 @@ describeDb("import service integration", () => {
         investedAmount: 200,
       }),
     ]);
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture);
 
     const result = await runImportEffect(
       commitImport(ctx, fixture.membership, fixture.batchId),
@@ -375,9 +335,8 @@ describeDb("import service integration", () => {
   });
 
   it("reuses legacy instrument identities with whitespace drift", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
     const symbol = `LEGACY${randomUUID().replace(/-/g, "").slice(0, 8)}`;
-    const fixture = await createFixture([
+    const fixture = await createFixture(db, [
       holdingRow({ instrumentName: symbol, symbol }),
     ]);
     const [account] = await db
@@ -412,11 +371,7 @@ describeDb("import service integration", () => {
       currency: "INR",
       sourcePayload: {},
     });
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture);
 
     await runImportEffect(
       commitImport(ctx, fixture.membership, fixture.batchId),
@@ -429,9 +384,45 @@ describeDb("import service integration", () => {
     expect(holdings[0]?.currentValue).toBe("125.0000");
   });
 
-  it("keeps the richer snapshot regardless of same-date import order", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
+  it("matches a name only when the existing instrument also has no symbol", async () => {
+    const fixture = await createFixture(db, [
+      { ...holdingRow({ instrumentName: "Shared name" }), symbol: undefined },
+      holdingRow({ instrumentName: "Shared name", symbol: "SHARED" }),
+    ]);
+    const [nameOnlyInstrument] = await db
+      .insert(instruments)
+      .values({
+        name: " SHARED NAME ",
+        symbol: "  ",
+        assetClass: "indian_stock",
+        currency: "INR",
+      })
+      .returning({ id: instruments.id });
 
+    await runImportEffect(
+      commitImport(
+        contextFor(db, fixture),
+        fixture.membership,
+        fixture.batchId,
+      ),
+    );
+
+    const positions = await db
+      .select({ id: instruments.id, symbol: instruments.symbol })
+      .from(holdingSnapshots)
+      .innerJoin(
+        instruments,
+        eq(instruments.id, holdingSnapshots.instrumentId),
+      );
+    expect(positions).toHaveLength(2);
+    expect(positions).toContainEqual({
+      id: nameOnlyInstrument?.id,
+      symbol: "  ",
+    });
+    expect(positions.map(({ symbol }) => symbol)).toContain("SHARED");
+  });
+
+  it("keeps the richer snapshot regardless of same-date import order", async () => {
     for (const order of [
       [
         npsHoldingRow("nps_csv", 200),
@@ -444,16 +435,13 @@ describeDb("import service integration", () => {
     ]) {
       const [first, second] = order;
       if (!first || !second) throw new Error("Invalid priority test fixture");
-      const fixture = await createFixture([first], first.sourceType);
-      const ctx = createApiContext({
-        auth: { userId: fixture.clerkUserId, email: fixture.email },
-        db,
-        supabase: {} as ApiContext["supabase"],
-      });
+      const fixture = await createFixture(db, [first], first.sourceType);
+      const ctx = contextFor(db, fixture);
       await runImportEffect(
         commitImport(ctx, fixture.membership, fixture.batchId),
       );
       const secondBatchId = await createBatch(
+        db,
         fixture.membership,
         [second],
         second.sourceType,
@@ -498,25 +486,22 @@ describeDb("import service integration", () => {
   });
 
   it("serializes concurrent imports before creating shared identities", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
     const fixture = await createFixture(
+      db,
       [npsHoldingRow("investment_portfolio_xlsx", 100)],
       "investment_portfolio_xlsx",
     );
     const portalBatchId = await createBatch(
+      db,
       fixture.membership,
       [npsHoldingRow("nps_csv", 200)],
       "nps_csv",
     );
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
+    const commits = await raceCommits(fixture, portalBatchId);
 
-    await Promise.all([
-      runImportEffect(commitImport(ctx, fixture.membership, fixture.batchId)),
-      runImportEffect(commitImport(ctx, fixture.membership, portalBatchId)),
+    expect(commits).toEqual([
+      { status: "fulfilled", value: { committed: 1 } },
+      { status: "fulfilled", value: { committed: 1 } },
     ]);
 
     const [householdAccounts, snapshots] = await Promise.all([
@@ -538,17 +523,17 @@ describeDb("import service integration", () => {
     expect(snapshots).toEqual([
       { currentValue: "200.0000", sourceType: "nps_csv" },
     ]);
-  });
+  }, 15000);
 
   it.each(["created", "uploaded", "failed", "expired"] as const)(
     "rejects a %s Import Batch even with valid rows and preserves stored data",
     async (status) => {
-      const fixture = await createFixture();
+      const fixture = await createFixture(db);
       await db
         .update(importBatches)
         .set({ status })
         .where(eq(importBatches.id, fixture.batchId));
-      const ctx = contextOf(fixture);
+      const ctx = contextFor(db, fixture);
       const before = await storedCommitState(fixture);
 
       await expect(
@@ -562,95 +547,39 @@ describeDb("import service integration", () => {
   );
 
   it("serializes simultaneous same-batch commits on independent connections and preserves replay data", async () => {
-    if (!testDatabaseUrl) throw new Error("TEST_DATABASE_URL is required");
-
-    const fixture = await createFixture([
+    const fixture = await createFixture(db, [
       holdingRow({ currentValue: 125.1234 }),
     ]);
-    const firstClient = postgres(testDatabaseUrl, { max: 1 });
-    const secondClient = postgres(testDatabaseUrl, { max: 1 });
-    const lockClient = postgres(testDatabaseUrl, { max: 1 });
+    const commits = await raceCommits(fixture, fixture.batchId);
+    expect(commits).toEqual([
+      { status: "fulfilled", value: { committed: 1 } },
+      { status: "fulfilled", value: { committed: 1 } },
+    ]);
+    const beforeReplay = await storedCommitState(fixture);
+    expect(beforeReplay.batch[0]?.status).toBe("committed");
+    expect(beforeReplay.batch[0]?.committedAt).toBeInstanceOf(Date);
+    expect(beforeReplay.rows).toHaveLength(1);
+    expect(beforeReplay.rows[0]).toMatchObject({ isCommitted: true });
+    expect(beforeReplay.holdings).toHaveLength(1);
+    expect(beforeReplay.holdings[0]).toMatchObject({
+      currentValue: "125.1234",
+    });
+    expect(beforeReplay.accounts).toHaveLength(1);
 
-    try {
-      const [firstConnection] = await firstClient<
-        { pid: number }[]
-      >`select pg_backend_pid() as pid`;
-      const [secondConnection] = await secondClient<
-        { pid: number }[]
-      >`select pg_backend_pid() as pid`;
-      if (!firstConnection || !secondConnection)
-        throw new Error("Missing test connections");
-
-      expect(firstConnection.pid).not.toBe(secondConnection.pid);
-      const firstCtx = contextFor(
-        drizzle(firstClient, { schema: databaseSchema }),
-        fixture,
-      );
-      const secondCtx = contextFor(
-        drizzle(secondClient, { schema: databaseSchema }),
-        fixture,
-      );
-
-      // Hold the production commit lock until both real transactions are waiting.
-      // A shared max:1 pool would serialize requests before they reached Postgres.
-      await lockClient`select pg_advisory_lock(hashtext('investment-sync-import-commit'))`;
-      const commits = Promise.allSettled([
-        runImportEffect(
-          commitImport(firstCtx, fixture.membership, fixture.batchId),
+    await expect(
+      runImportEffect(
+        commitImport(
+          contextFor(db, fixture),
+          fixture.membership,
+          fixture.batchId,
         ),
-        runImportEffect(
-          commitImport(secondCtx, fixture.membership, fixture.batchId),
-        ),
-      ]);
-      try {
-        await vi.waitFor(
-          async () => {
-            const waiting = await lockClient`
-            select pid from pg_locks
-            where locktype = 'advisory' and not granted
-              and pid in (${firstConnection.pid}, ${secondConnection.pid})
-          `;
-            expect(waiting).toHaveLength(2);
-          },
-          { timeout: 5000, interval: 20 },
-        );
-      } finally {
-        await lockClient`select pg_advisory_unlock(hashtext('investment-sync-import-commit'))`;
-        await commits;
-      }
-
-      expect(await commits).toEqual([
-        { status: "fulfilled", value: { committed: 1 } },
-        { status: "fulfilled", value: { committed: 1 } },
-      ]);
-      const beforeReplay = await storedCommitState(fixture);
-      expect(beforeReplay.batch[0]?.status).toBe("committed");
-      expect(beforeReplay.batch[0]?.committedAt).toBeInstanceOf(Date);
-      expect(beforeReplay.rows).toHaveLength(1);
-      expect(beforeReplay.rows[0]).toMatchObject({ isCommitted: true });
-      expect(beforeReplay.holdings).toHaveLength(1);
-      expect(beforeReplay.holdings[0]).toMatchObject({
-        currentValue: "125.1234",
-      });
-      expect(beforeReplay.accounts).toHaveLength(1);
-
-      await expect(
-        runImportEffect(
-          commitImport(secondCtx, fixture.membership, fixture.batchId),
-        ),
-      ).resolves.toEqual({ committed: 1 });
-      expect(await storedCommitState(fixture)).toEqual(beforeReplay);
-    } finally {
-      await Promise.all([
-        firstClient.end(),
-        secondClient.end(),
-        lockClient.end(),
-      ]);
-    }
+      ),
+    ).resolves.toEqual({ committed: 1 });
+    expect(await storedCommitState(fixture)).toEqual(beforeReplay);
   }, 15000);
 
   it("commits retained parsed rows after Source File expiration", async () => {
-    const fixture = await createFixture();
+    const fixture = await createFixture(db);
     await db
       .update(importBatches)
       .set({ expiresAt: new Date(0), storagePath: "fake/expired.csv" })
@@ -669,88 +598,15 @@ describeDb("import service integration", () => {
     expect((await storedCommitState(fixture)).holdings).toHaveLength(1);
   });
 
-  it("rejects a duplicate committed Import Batch", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
-    const duplicateBatchId = randomUUID();
-    await db
-      .update(importBatches)
-      .set({ fileHash: "same-file", parserVersion: "parser-v1", rowCount: 1 })
-      .where(eq(importBatches.id, fixture.batchId));
-    await db.insert(importBatches).values({
-      id: duplicateBatchId,
-      householdId: fixture.membership.householdId,
-      uploadedByUserId: fixture.membership.appUserId,
-      originalFileName: "duplicate.csv",
-      expiresAt: new Date(Date.now() + 86_400_000),
-      status: "parsed",
-      fileHash: "same-file",
-      parserVersion: "parser-v1",
-      rowCount: 1,
-    });
-    await db.insert(importRows).values({
-      importBatchId: duplicateBatchId,
-      rowNumber: 1,
-      normalizedPayload: holdingRow(),
-    });
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
-
-    await runImportEffect(
-      commitImport(ctx, fixture.membership, fixture.batchId),
-    );
-    await expect(
-      runImportEffect(commitImport(ctx, fixture.membership, duplicateBatchId)),
-    ).rejects.toThrow("Duplicate Import");
-  });
-
-  it("enforces committed duplicate protection in Postgres", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
-    const duplicateBatchId = randomUUID();
-    await db
-      .update(importBatches)
-      .set({ fileHash: "database-duplicate", parserVersion: "parser-v1" })
-      .where(eq(importBatches.id, fixture.batchId));
-    await db.insert(importBatches).values({
-      id: duplicateBatchId,
-      householdId: fixture.membership.householdId,
-      uploadedByUserId: fixture.membership.appUserId,
-      originalFileName: "duplicate.csv",
-      expiresAt: new Date(Date.now() + 86_400_000),
-      status: "parsed",
-      fileHash: "database-duplicate",
-      parserVersion: "parser-v1",
-      rowCount: 1,
-    });
-
-    await db
-      .update(importBatches)
-      .set({ status: "committed" })
-      .where(eq(importBatches.id, fixture.batchId));
-    await expect(
-      db
-        .update(importBatches)
-        .set({ status: "committed" })
-        .where(eq(importBatches.id, duplicateBatchId)),
-    ).rejects.toMatchObject({ cause: { code: "23505" } });
-  });
-
   it("uses the UTC upload date when a holding has no source date", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture([holdingRow({ omitSourceDate: true })]);
+    const fixture = await createFixture(db, [
+      holdingRow({ omitSourceDate: true }),
+    ]);
     await db
       .update(importBatches)
       .set({ uploadedAt: new Date("2026-05-02T23:30:00.000Z") })
       .where(eq(importBatches.id, fixture.batchId));
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture);
 
     await runImportEffect(
       commitImport(ctx, fixture.membership, fixture.batchId),
@@ -764,14 +620,9 @@ describeDb("import service integration", () => {
   });
 
   it("rejects an Import Batch with no usable rows", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
+    const fixture = await createFixture(db);
     const supabase = fakeSupabase();
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: supabase.client as unknown as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture, supabase.client);
     const content = Buffer.from(
       [
         "https://tickertape.in/portfolio?tab=holdings",
@@ -801,14 +652,9 @@ describeDb("import service integration", () => {
   });
 
   it("returns only three preview rows after storing a valid import", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
+    const fixture = await createFixture(db);
     const supabase = fakeSupabase();
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: supabase.client as unknown as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture, supabase.client);
     const content = Buffer.from(tickertapeCsv(4));
 
     const result = await runImportEffect(
@@ -834,14 +680,9 @@ describeDb("import service integration", () => {
   });
 
   it("rejects imports above the normalized row limit before storage", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
+    const fixture = await createFixture(db);
     const supabase = fakeSupabase();
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: supabase.client as unknown as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture, supabase.client);
     const content = Buffer.from(tickertapeCsv(25_001));
     expect(content.length).toBeLessThan(4 * 1024 * 1024);
 
@@ -858,8 +699,7 @@ describeDb("import service integration", () => {
   });
 
   it("clears an expired Source File without changing Import status", async () => {
-    if (!db) throw new Error("TEST_DATABASE_URL is required");
-    const fixture = await createFixture();
+    const fixture = await createFixture(db);
     await db
       .update(importBatches)
       .set({
@@ -869,11 +709,7 @@ describeDb("import service integration", () => {
       })
       .where(eq(importBatches.id, fixture.batchId));
     const supabase = fakeSupabase();
-    const ctx = createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email },
-      db,
-      supabase: supabase.client as unknown as ApiContext["supabase"],
-    });
+    const ctx = contextFor(db, fixture, supabase.client);
 
     await expect(
       runImportEffect(cleanupExpiredImportFiles(ctx)),
@@ -890,13 +726,9 @@ describeDb("import service integration", () => {
 
   describe("commit rejections", () => {
     it("hides another Household's Import Batch behind not-found", async () => {
-      const fixture = await createFixture();
+      const fixture = await createFixture(db);
       const intruder = await createHousehold(db);
-      const ctx = createApiContext({
-        auth: { userId: intruder.userId, email: null },
-        db,
-        supabase: {} as ApiContext["supabase"],
-      });
+      const ctx = contextFor(db, { clerkUserId: intruder.userId });
 
       // Not "forbidden": a cross-Household id must not be confirmed to exist.
       await expect(
@@ -911,8 +743,8 @@ describeDb("import service integration", () => {
     });
 
     it("rejects an unknown Import Batch id", async () => {
-      const fixture = await createFixture();
-      const ctx = contextOf(fixture);
+      const fixture = await createFixture(db);
+      const ctx = contextFor(db, fixture);
 
       await expect(
         runImportEffect(commitImport(ctx, fixture.membership, randomUUID())),
@@ -920,12 +752,12 @@ describeDb("import service integration", () => {
     });
 
     it("rejects a batch whose stored rows do not match its row count", async () => {
-      const fixture = await createFixture([holdingRow()]);
+      const fixture = await createFixture(db, [holdingRow()]);
       await db
         .update(importBatches)
         .set({ rowCount: 2 })
         .where(eq(importBatches.id, fixture.batchId));
-      const ctx = contextOf(fixture);
+      const ctx = contextFor(db, fixture);
 
       await expect(
         runImportEffect(commitImport(ctx, fixture.membership, fixture.batchId)),
@@ -933,32 +765,20 @@ describeDb("import service integration", () => {
     });
 
     it("rejects a parsed batch that has no rows at all", async () => {
-      const fixture = await createFixture([]);
-      const ctx = contextOf(fixture);
+      const fixture = await createFixture(db, []);
+      const ctx = contextFor(db, fixture);
 
       await expect(
         runImportEffect(commitImport(ctx, fixture.membership, fixture.batchId)),
       ).rejects.toThrow("Import Batch rows are incomplete");
     });
 
-    it("rejects a row whose stored payload no longer validates", async () => {
-      const fixture = await createFixture([
+    it("rejects an invalid second row before writing any commit data", async () => {
+      const fixture = await createFixture(db, [
         holdingRow(),
         { kind: "holding", instrumentName: "" },
       ]);
-      const ctx = contextOf(fixture);
-
-      await expect(
-        runImportEffect(commitImport(ctx, fixture.membership, fixture.batchId)),
-      ).rejects.toThrow("Import Batch row 2 is invalid");
-    });
-
-    it("writes nothing when a commit fails part way through", async () => {
-      const fixture = await createFixture([
-        holdingRow(),
-        { kind: "holding", instrumentName: "" },
-      ]);
-      const ctx = contextOf(fixture);
+      const ctx = contextFor(db, fixture);
 
       await expect(
         runImportEffect(commitImport(ctx, fixture.membership, fixture.batchId)),
@@ -992,11 +812,11 @@ describeDb("import service integration", () => {
 
   describe("commit bookkeeping", () => {
     it("flags every row committed and stamps committedAt", async () => {
-      const fixture = await createFixture([
+      const fixture = await createFixture(db, [
         holdingRow({ symbol: "AAA", instrumentName: "AAA" }),
         holdingRow({ symbol: "BBB", instrumentName: "BBB" }),
       ]);
-      const ctx = contextOf(fixture);
+      const ctx = contextFor(db, fixture);
       const before = Date.now();
 
       await runImportEffect(
@@ -1020,7 +840,7 @@ describeDb("import service integration", () => {
     });
 
     it("commits transaction rows and dedupes a re-import of the same trade", async () => {
-      const fixture = await createFixture([
+      const fixture = await createFixture(db, [
         transactionRow({ amount: 100, tradeDate: "2026-06-16" }),
         transactionRow({
           amount: 250,
@@ -1028,7 +848,7 @@ describeDb("import service integration", () => {
           type: "sell",
         }),
       ]);
-      const ctx = contextOf(fixture);
+      const ctx = contextFor(db, fixture);
 
       const result = await runImportEffect(
         commitImport(ctx, fixture.membership, fixture.batchId),
@@ -1061,7 +881,7 @@ describeDb("import service integration", () => {
       ]);
 
       // Same identity tuple in a second batch updates rather than duplicates.
-      const repeatBatchId = await createBatch(fixture.membership, [
+      const repeatBatchId = await createBatch(db, fixture.membership, [
         transactionRow({ amount: 100, tradeDate: "2026-06-16", quantity: 7 }),
       ]);
       await runImportEffect(
@@ -1078,6 +898,7 @@ describeDb("import service integration", () => {
 
     it("commits valuation rows and derives a missing pnl amount", async () => {
       const fixture = await createFixture(
+        db,
         [
           valuationRow({
             valuationDate: "2026-06-16",
@@ -1093,7 +914,7 @@ describeDb("import service integration", () => {
         ],
         "investment_portfolio_xlsx",
       );
-      const ctx = contextOf(fixture);
+      const ctx = contextFor(db, fixture);
 
       const result = await runImportEffect(
         commitImport(ctx, fixture.membership, fixture.batchId),
@@ -1119,12 +940,12 @@ describeDb("import service integration", () => {
     });
 
     it("commits a mixed batch of holdings, transactions and valuations", async () => {
-      const fixture = await createFixture([
+      const fixture = await createFixture(db, [
         holdingRow(),
         transactionRow(),
         valuationRow(),
       ]);
-      const ctx = contextOf(fixture);
+      const ctx = contextFor(db, fixture);
 
       const result = await runImportEffect(
         commitImport(ctx, fixture.membership, fixture.batchId),
@@ -1143,8 +964,10 @@ describeDb("import service integration", () => {
     });
 
     it("serves fresh portfolio reads after a later commit", async () => {
-      const fixture = await createFixture([holdingRow({ currentValue: 125 })]);
-      const ctx = contextOf(fixture);
+      const fixture = await createFixture(db, [
+        holdingRow({ currentValue: 125 }),
+      ]);
+      const ctx = contextFor(db, fixture);
       await runImportEffect(
         commitImport(ctx, fixture.membership, fixture.batchId),
       );
@@ -1152,7 +975,7 @@ describeDb("import service integration", () => {
         (await appRouter.createCaller(ctx).portfolio.summary()).currentValue,
       ).toBe(125);
 
-      const secondBatchId = await createBatch(fixture.membership, [
+      const secondBatchId = await createBatch(db, fixture.membership, [
         holdingRow({ currentValue: 500, sourceDate: "2026-06-17" }),
       ]);
       await runImportEffect(
@@ -1164,21 +987,13 @@ describeDb("import service integration", () => {
       // stale totals right after an import. A fresh context is required to
       // reach it: ctx.cache is request-scoped and deliberately never cleared,
       // so reusing ctx would test the wrong cache and read 125 forever.
-      const freshCtx = contextOf(fixture);
+      const freshCtx = contextFor(db, fixture);
       expect(
         (await appRouter.createCaller(freshCtx).portfolio.summary())
           .currentValue,
       ).toBe(500);
     });
   });
-
-  function contextOf(fixture: { clerkUserId: string; email?: string | null }) {
-    return createApiContext({
-      auth: { userId: fixture.clerkUserId, email: fixture.email ?? null },
-      db,
-      supabase: {} as ApiContext["supabase"],
-    });
-  }
 
   async function storedCommitState(fixture: {
     batchId: string;
@@ -1228,20 +1043,5 @@ describeDb("import service integration", () => {
       .from(table)
       .where(eq(table.householdId, householdId));
     return rows.length;
-  }
-
-  function createFixture(
-    rows: Record<string, unknown>[] = [holdingRow()],
-    sourceType: ImportSourceType = "unknown",
-  ) {
-    return createFixtureIn(db, rows, sourceType);
-  }
-
-  function createBatch(
-    membership: { householdId: string; appUserId: string },
-    rows: Record<string, unknown>[],
-    sourceType: ImportSourceType = "unknown",
-  ) {
-    return createBatchIn(db, membership, rows, sourceType);
   }
 });

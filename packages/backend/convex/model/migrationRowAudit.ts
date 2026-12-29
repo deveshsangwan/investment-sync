@@ -5,31 +5,20 @@ import type { ActionCtx } from "../_generated/server";
 import { digest, importLimits, parseRows, utf8Bytes } from "./importLimits";
 import { canonicalJson, parseJson } from "./migrationValidators";
 
-const manifestSchema = z
-  .array(
-    z.object({
-      index: z.number().int().nonnegative(),
-      count: z.number().int().positive(),
-      bytes: z.number().int().positive(),
-      digest: z.string(),
-    }),
-  )
-  .max(importLimits.chunks);
+const chunkMetadata = z.object({
+  index: z.number().int().nonnegative(),
+  count: z.number().int().positive(),
+  bytes: z.number().int().positive(),
+  digest: z.string(),
+});
+const manifestSchema = z.array(chunkMetadata).max(importLimits.chunks);
 const sourceRowsSchema = z.array(
   z.object({
     rowNumber: z.number().int().positive(),
     row: exactNormalizedImportRowSchema,
   }),
 );
-const chunksSchema = z.array(
-  z.object({
-    index: z.number().int().nonnegative(),
-    count: z.number().int().positive(),
-    bytes: z.number().int().positive(),
-    digest: z.string(),
-    rowsJson: z.string(),
-  }),
-);
+const chunksSchema = z.array(chunkMetadata.extend({ rowsJson: z.string() }));
 
 export async function auditPackedNormalizedRows(
   ctx: ActionCtx,

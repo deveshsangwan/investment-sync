@@ -136,7 +136,7 @@ function HoldingsData() {
   ];
   const filters = {
     assetClasses: unique(allPositions.map((item) => item.assetClass)),
-    accounts: unique(allPositions.map((item) => item.accountName)),
+    accounts: accountOptions(allPositions),
     currencies: unique(allPositions.map((item) => item.currency)),
   };
   const normalizedSearch = search.trim().toLowerCase();
@@ -145,7 +145,7 @@ function HoldingsData() {
       if (status === "current" && item.isExited) return false;
       if (status === "exited" && !item.isExited) return false;
       if (assetClass !== "all" && item.assetClass !== assetClass) return false;
-      if (account !== "all" && item.accountName !== account) return false;
+      if (account !== "all" && item.accountId !== account) return false;
       if (currency !== "all" && item.currency !== currency) return false;
       if (!normalizedSearch) return true;
       return [
@@ -276,13 +276,7 @@ function HoldingsData() {
                 label="Account"
                 value={account}
                 onChange={setAccount}
-                options={[
-                  ["all", "All accounts"],
-                  ...filters.accounts.map<[string, string]>((value) => [
-                    value,
-                    value,
-                  ]),
-                ]}
+                options={[["all", "All accounts"], ...filters.accounts]}
               />
               <FilterSelect
                 label="Currency"
@@ -504,4 +498,25 @@ function comparePositions(left: Position, right: Position, sort: SortKey) {
 
 function unique(values: string[]) {
   return [...new Set(values)].sort((left, right) => left.localeCompare(right));
+}
+
+function accountOptions(positions: Position[]) {
+  const accounts = new Map(
+    positions.map(({ accountId, accountName }) => [accountId, accountName]),
+  );
+  const labels = new Set(["All accounts"]);
+
+  return [...accounts]
+    .sort(
+      ([leftId, leftName], [rightId, rightName]) =>
+        leftName.localeCompare(rightName) || leftId.localeCompare(rightId),
+    )
+    .map<[string, string]>(([id, name]) => {
+      let label = name;
+      let suffix = 2;
+      while (labels.has(label)) label = `${name} (${suffix++})`;
+
+      labels.add(label);
+      return [id, label];
+    });
 }

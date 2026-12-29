@@ -33,7 +33,11 @@ import {
   npsHoldingRow,
   requireTestDatabaseUrlInCi,
   resetDatabase,
-  testDatabase,
+  usHolding,
+  declaration,
+  liquidation,
+  raceCommits,
+  suiteDatabase,
   testDatabaseUrl,
   transactionRow,
   valuationRow,
@@ -55,12 +59,7 @@ const freshQuote = {
   provider: "frankfurter",
 } as const;
 
-function requireDatabase(): Database {
-  const db = testDatabase();
-  if (!db) throw new Error("TEST_DATABASE_URL is required");
-
-  return db;
-}
+const requireDatabase = suiteDatabase();
 
 // UUIDs and stable publication keys identify the same fixture entities differently.
 // Decimal formatting is not semantic; financial values, order and all other fields are.
@@ -123,20 +122,6 @@ describeDb("Postgres portfolio publication parity", () => {
     await runImportEffect(
       commitImport(contextFor(db, fixture), fixture.membership, batchId),
     );
-  }
-
-  function usHolding(symbol: string, sourceDate: string, isWorkbook = false) {
-    return {
-      ...holdingRow({ symbol, instrumentName: symbol, sourceDate }),
-      sourceType: isWorkbook
-        ? "investment_portfolio_xlsx"
-        : "vested_drivewealth_xlsx",
-      accountName: "US Stocks",
-      provider: isWorkbook ? "Manual Workbook" : "Vested / DriveWealth",
-      assetClass: "us_stock",
-      currency: "USD",
-      metadata: isWorkbook ? { sourceSheet: "US stocks" } : {},
-    };
   }
 
   async function assertParity(
@@ -766,20 +751,19 @@ describeDb("Postgres portfolio publication parity", () => {
 
   it("preserves legacy symbol-or-name ranking for distinct stored instruments", async () => {
     const fixture = await createFixture(db, [
-      holdingRow({
-        symbol: "XYZ",
-        instrumentName: "Symbol holding",
-        accountName: "Broker A",
-      }),
-      holdingRow({
+      holdingRow({ symbol: "XYZ", instrumentName: "Symbol holding" }),
+      {
+        ...holdingRow({ instrumentName: "XYZ", currentValue: 900 }),
         symbol: undefined,
-        instrumentName: "XYZ",
-        accountName: "Broker B",
-      }),
+      },
     ]);
     await commit(fixture);
 
-    await assertParity(fixture);
+    expect(await db.select().from(holdingSnapshots)).toHaveLength(2);
+    const result = await assertParity(fixture);
+    expect(result.actual.positions.current).toMatchObject([
+      { instrumentName: "Symbol holding", symbol: "XYZ" },
+    ]);
   });
 
   it("rejects persisted transactions without instruments instead of dropping them", async () => {
@@ -877,7 +861,11 @@ describeDb("Postgres portfolio publication parity", () => {
         }),
       ]),
     ]);
-    await Promise.all(batches.map((batchId) => commit(fixture, batchId)));
+    const commits = await raceCommits(fixture, batches[1], batches[0]);
+    expect(commits.map((result) => result.status)).toEqual([
+      "fulfilled",
+      "fulfilled",
+    ]);
     const next = await assertParity(fixture);
 
     expect(
@@ -891,7 +879,6 @@ describeDb("Postgres portfolio publication parity", () => {
     expect(next.actual.positions.exited).toMatchObject([
       { accountName: "Broker A", symbol: "ABC" },
     ]);
-    expect(next.actual.positions.exited).toHaveLength(1);
     expect(next.actual.overview.summary.currentValue).toBe(345);
     expect(await db.select().from(holdingSnapshots)).toHaveLength(4);
   });
@@ -995,24 +982,10 @@ describeDb("Postgres portfolio publication parity", () => {
         usHolding("FAKE", "2025-01-01"),
       ]);
       await commit(fixture);
-      const parsed = parseImportFile(
-        vestedWorkbook({
-          holdings: [],
-          ...(withSales
-            ? {
-                sales: [["FAKE", "2025-02-01", "2024-01-01", 10, 150, 100, 50]],
-              }
-            : {}),
-        }),
-      );
-      const rows = parsed.rows.map((row) =>
-        row.kind === "source_snapshot"
-          ? { ...row, sourceDate: "2025-02-01" }
-          : { ...row },
-      );
+      const { rows, sourceType } = liquidation(withSales);
       await commit(
         fixture,
-        await createBatch(db, fixture.membership, rows, parsed.sourceType),
+        await createBatch(db, fixture.membership, rows, sourceType),
       );
       const result = await assertParity(fixture);
       expect(result.actual.positions.current).toEqual([]);
@@ -1033,18 +1006,6 @@ describeDb("Postgres portfolio publication parity", () => {
       }),
     ]);
     await commit(fixture);
-    const declaration = (sourceDate: string) => ({
-      kind: "source_snapshot",
-      sourceType: "vested_drivewealth_xlsx",
-      sourceDate,
-      accountName: "US Stocks",
-      provider: "Vested / DriveWealth",
-      assetClass: "us_stock",
-      currency: "USD",
-      sourceGroup: "",
-      completeness: "complete",
-      metadata: {},
-    });
     await commit(
       fixture,
       await createBatch(db, fixture.membership, [declaration("2025-01-01")]),
@@ -1066,18 +1027,6 @@ describeDb("Postgres portfolio publication parity", () => {
   it.each([false, true])(
     "matches declared scopes followed by independent CSV dates and explicit valuations=%s",
     async (withValuations) => {
-      const declaration = (sourceDate: string) => ({
-        kind: "source_snapshot",
-        sourceType: "vested_drivewealth_xlsx",
-        sourceDate,
-        accountName: "US Stocks",
-        provider: "Vested / DriveWealth",
-        assetClass: "us_stock",
-        currency: "USD",
-        sourceGroup: "",
-        completeness: "complete",
-        metadata: {},
-      });
       const fixture = await createFixture(db, [
         usHolding("FAKE", "2025-01-01"),
         declaration("2025-01-01"),

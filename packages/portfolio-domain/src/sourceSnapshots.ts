@@ -4,7 +4,6 @@ import type {
   ImportProvenance,
   NativeTimelinePoint,
   NativeTotal,
-  ValuationRow,
 } from "./types";
 import { FinancialDecimal, subtractDecimals, sumDecimals } from "./numeric";
 import { compareText } from "./ordering";
@@ -33,20 +32,8 @@ export function selectPositions(
     if (fact.row.source.completeness !== "complete") continue;
 
     const groupKey = selectionGroupKey(fact);
-    const priority = selectionPriority(fact);
     const previous = latestCompleteSnapshots.get(groupKey);
-    const next: CompleteSnapshot = {
-      date: fact.snapshotDate,
-      priority,
-      ...(fact.row.kind === "source_snapshot"
-        ? {
-            declaration: {
-              provenance: fact.provenance,
-              sourcePriority: fact.row.source.priority,
-            },
-          }
-        : {}),
-    };
+    const next = completeSnapshot(fact);
     if (isNewCompleteSnapshot(previous, next))
       latestCompleteSnapshots.set(groupKey, next);
   }
@@ -83,7 +70,27 @@ interface CompleteSnapshot {
   declaration?: { provenance: ImportProvenance; sourcePriority: number };
 }
 
-function compareSourceOrder(left: ImportProvenance, right: ImportProvenance) {
+function completeSnapshot(
+  fact: HoldingFact | SourceSnapshotFact,
+): CompleteSnapshot {
+  return {
+    date: fact.snapshotDate,
+    priority: selectionPriority(fact),
+    ...(fact.row.kind === "source_snapshot"
+      ? {
+          declaration: {
+            provenance: fact.provenance,
+            sourcePriority: fact.row.source.priority,
+          },
+        }
+      : {}),
+  };
+}
+
+export function compareSourceOrder(
+  left: ImportProvenance,
+  right: ImportProvenance,
+) {
   return (
     (left.sourceSequence ?? left.sequence) -
       (right.sourceSequence ?? right.sequence) ||
@@ -233,16 +240,19 @@ export function holdingsTimeline(
   observationDates: string[] = [],
   archivedAccountKeys: ReadonlySet<string> = new Set(),
 ): NativeTimelinePoint[] {
-  const firstDate = [...holdings, ...declarations]
+  // Archived sources still participate in selection and can close an older
+  // overlapping position. Only visible observations add dates to the chart.
+  const visibleDates = [...holdings, ...declarations]
+    .filter((fact) => !archivedAccountKeys.has(fact.accountKey))
     .map((fact) => fact.snapshotDate)
-    .sort()[0];
+    .sort();
+  const firstDate = visibleDates[0];
 
   if (!firstDate) return [];
 
   const dates = [
     ...new Set([
-      ...holdings.map((fact) => fact.snapshotDate),
-      ...declarations.map((fact) => fact.snapshotDate),
+      ...visibleDates,
       ...observationDates.filter((date) => date >= firstDate),
     ]),
   ].sort();
@@ -282,7 +292,7 @@ export function holdingsTimeline(
       candidate = candidates.next();
     }
 
-    updateTimelineSelection(selection, false, archivedAccountKeys);
+    updateTimelineSelection(selection, archivedAccountKeys);
 
     return {
       snapshotDate,
@@ -306,18 +316,7 @@ export function holdingsTimeline(
 
 export function snapshotTimeline(
   holdings: HoldingFact[],
-  declarations: SourceSnapshotFact[] = [],
 ): NativeTimelinePoint[] {
-  if (declarations.length) {
-    return timelineWithManualPolicies(
-      holdings,
-      snapshotTimeline(holdings),
-      false,
-      new Set(),
-      declarations,
-    );
-  }
-
   const groups = groupBy(holdings, (fact) => fact.snapshotDate);
   return [...groups]
     .sort(([left], [right]) => compareText(left, right))
@@ -344,220 +343,36 @@ export function snapshotTimeline(
     }));
 }
 
-export function valuationTimeline(
-  valuations: ValuationRow[],
-): NativeTimelinePoint[] {
-  return [...groupBy(valuations, (row) => row.valuationDate)]
-    .sort(([left], [right]) => compareText(left, right))
-    .map(([snapshotDate, rows]) => ({
-      snapshotDate,
-      totals: nativeTotals(
-        rows.map((row) => ({
-          ...row,
-          pnlAmount:
-            row.pnlAmount ??
-            subtractDecimals(row.currentValue, row.investedAmount),
-        })),
-      ),
-    }));
-}
-
 export function timelineWithManualPolicies(
   holdings: HoldingFact[],
   baseline: NativeTimelinePoint[],
-  hasExplicitValuations = false,
-  archivedAccountKeys: ReadonlySet<string> = new Set(),
   declarations: SourceSnapshotFact[] = [],
+  archivedAccountKeys: ReadonlySet<string> = new Set(),
 ): NativeTimelinePoint[] {
-  const manualDates = holdings
-    .filter(
-      (fact) =>
-        (fact.row.policyId || fact.row.metadata.manualPolicyUpdate === true) &&
-        fact.row.sourceType === "manual_snapshot",
-    )
+  const manual = holdings.filter(
+    (fact) =>
+      (fact.row.policyId || fact.row.metadata.manualPolicyUpdate === true) &&
+      fact.row.sourceType === "manual_snapshot",
+  );
+  const firstSelectionDate = [...manual, ...declarations]
     .map((fact) => fact.snapshotDate)
-    .sort();
-  const firstDeclarationDate = declarations
-    .map((fact) => fact.snapshotDate)
-    .sort()[0];
-  const firstSelectionDate = [manualDates[0], firstDeclarationDate]
-    .filter((date): date is string => date !== undefined)
     .sort()[0];
 
   if (!firstSelectionDate) return baseline;
 
-  // An explicit aggregate is authoritative on its reported date. Later complete
-  // account reports use the retained holding scopes, like the current summary.
-  // Their boundary is not a synthetic financial valuation.
-  if (hasExplicitValuations && firstDeclarationDate) {
-    const sourcePoints = snapshotTimeline(
-      holdings.filter((fact) => !fact.row.policyId),
-      declarations,
-    ).filter((point) => point.snapshotDate >= firstDeclarationDate);
-    baseline = [
-      ...new Map(
-        [...sourcePoints, ...baseline].map((point) => [
-          point.snapshotDate,
-          point,
-        ]),
-      ).values(),
-    ].sort((left, right) => compareText(left.snapshotDate, right.snapshotDate));
-  }
-
-  // A manual entry updates one policy. Carry the other positions forward
-  // instead of treating every entry date as a complete portfolio snapshot.
-  const dates = [
-    ...new Set([
-      ...holdings.map((fact) => fact.snapshotDate),
-      ...baseline.map((point) => point.snapshotDate),
-      ...declarations.map((fact) => fact.snapshotDate),
-    ]),
-  ]
-    .filter((date) => date >= firstSelectionDate)
-    .sort();
-
-  const candidates = holdings
-    .map((fact, originalIndex) => ({ fact, originalIndex }))
-    .sort((left, right) =>
-      compareText(left.fact.snapshotDate, right.fact.snapshotDate),
-    )
-    .values();
-  const declarationIterator = [...declarations]
-    .sort((left, right) => compareText(left.snapshotDate, right.snapshotDate))
-    .values();
-  let nextDeclaration = declarationIterator.next();
-  const declaredCurrencies = new Set<NativeTotal["currency"]>();
-  const reportedPoints = baseline.values();
-  const selection: TimelineSelection = {
-    groups: new Map(),
-    candidatesByPosition: new Map(),
-    changedPositionKeys: new Set(),
-    current: new Map(),
-    totals: new Map(),
-  };
-  const timeline = baseline.filter(
-    (point) => point.snapshotDate < firstSelectionDate,
+  // Preserve the row-by-row display arithmetic of earlier snapshots. From
+  // the first partial update or declaration, replay all active positions.
+  const replay = holdingsTimeline(
+    holdings,
+    declarations,
+    baseline.map((point) => point.snapshotDate),
+    archivedAccountKeys,
   );
-  let nextCandidate = candidates.next();
-  let nextReportedPoint = reportedPoints.next();
-  const importedUpdateKeys = new Set(
-    holdings
-      .filter((fact) => fact.row.metadata.manualPolicyUpdate === true)
-      .map((fact) => fact.canonicalPositionKey),
-  );
-  const importedHistory = holdings.filter((fact) =>
-    importedUpdateKeys.has(fact.canonicalPositionKey),
-  );
-  let reportedTotals: NativeTotal[] = [];
-  let reportedHoldings = new Map<string, HoldingFact>();
 
-  for (const snapshotDate of dates) {
-    while (
-      !nextDeclaration.done &&
-      nextDeclaration.value.snapshotDate <= snapshotDate
-    ) {
-      retainTimelineBoundary(selection, nextDeclaration.value);
-      if (!archivedAccountKeys.has(nextDeclaration.value.accountKey))
-        declaredCurrencies.add(nextDeclaration.value.row.currency);
-      nextDeclaration = declarationIterator.next();
-    }
-    while (
-      !nextCandidate.done &&
-      nextCandidate.value.fact.snapshotDate <= snapshotDate
-    ) {
-      retainTimelineCandidate(selection, nextCandidate.value);
-      nextCandidate = candidates.next();
-    }
-
-    while (
-      !nextReportedPoint.done &&
-      nextReportedPoint.value.snapshotDate <= snapshotDate
-    ) {
-      reportedTotals = nextReportedPoint.value.totals;
-      const reportedDate = nextReportedPoint.value.snapshotDate;
-      reportedHoldings = new Map(
-        selectPositions(
-          importedHistory.filter((fact) => fact.snapshotDate <= reportedDate),
-        ).current.map((fact) => [fact.canonicalPositionKey, fact]),
-      );
-      nextReportedPoint = reportedPoints.next();
-    }
-
-    updateTimelineSelection(
-      selection,
-      hasExplicitValuations,
-      archivedAccountKeys,
-    );
-    const selectedTotals = [...selection.totals]
-      .sort(([left], [right]) => compareText(left, right))
-      .map(([currency, total]) => ({
-        currency,
-        investedAmount: total.investedAmount.toFixed(),
-        currentValue: total.currentValue.toFixed(),
-        pnlAmount: total.pnlAmount.toFixed(),
-      }));
-
-    const importedAdjustments = hasExplicitValuations
-      ? [
-          // Reported totals already include imported policies. Apply only the
-          // change since that report, preserving assets without detailed rows.
-          ...[...selection.current.values()]
-            .map((candidate) => candidate.fact)
-            .filter(
-              (fact) =>
-                fact.row.metadata.manualPolicyUpdate === true &&
-                !archivedAccountKeys.has(fact.accountKey),
-            )
-            .map((fact) => {
-              const previous = reportedHoldings.get(
-                fact.canonicalPositionKey,
-              )?.row;
-              return {
-                currency: fact.row.currency,
-                investedAmount: subtractDecimals(
-                  fact.row.investedAmount,
-                  previous?.investedAmount ?? "0",
-                ),
-                currentValue: subtractDecimals(
-                  fact.row.currentValue,
-                  previous?.currentValue ?? "0",
-                ),
-                pnlAmount: subtractDecimals(
-                  fact.row.pnlAmount ?? "0",
-                  previous
-                    ? (previous.pnlAmount ??
-                        subtractDecimals(
-                          previous.currentValue,
-                          previous.investedAmount,
-                        ))
-                    : "0",
-                ),
-              };
-            }),
-        ]
-      : [];
-
-    timeline.push({
-      snapshotDate,
-      totals: hasExplicitValuations
-        ? nativeTotals([
-            ...reportedTotals,
-            ...selectedTotals,
-            ...importedAdjustments,
-          ])
-        : nativeTotals([
-            ...selectedTotals,
-            ...[...declaredCurrencies].map((currency) => ({
-              currency,
-              investedAmount: "0",
-              currentValue: "0",
-              pnlAmount: "0",
-            })),
-          ]),
-    });
-  }
-
-  return timeline;
+  return [
+    ...baseline.filter((point) => point.snapshotDate < firstSelectionDate),
+    ...replay.filter((point) => point.snapshotDate >= firstSelectionDate),
+  ];
 }
 
 interface TimelineCandidate {
@@ -627,18 +442,7 @@ function retainTimelineBoundary(
     selection.groups.set(groupKey, group);
   }
 
-  const next: CompleteSnapshot = {
-    date: fact.snapshotDate,
-    priority: selectionPriority(fact),
-    ...(fact.row.kind === "source_snapshot"
-      ? {
-          declaration: {
-            provenance: fact.provenance,
-            sourcePriority: fact.row.source.priority,
-          },
-        }
-      : {}),
-  };
+  const next = completeSnapshot(fact);
   if (
     fact.row.source.completeness === "complete" &&
     isNewCompleteSnapshot(group.completeSnapshot, next)
@@ -660,7 +464,6 @@ function retainTimelineBoundary(
 
 function updateTimelineSelection(
   selection: TimelineSelection,
-  hasExplicitValuations: boolean,
   archivedAccountKeys: ReadonlySet<string>,
 ) {
   // Only a changed group candidate can alter a position's winner. Other source
@@ -677,20 +480,13 @@ function updateTimelineSelection(
     const previous = selection.current.get(key);
     if (winner === previous) continue;
 
-    if (
-      previous &&
-      !archivedAccountKeys.has(previous.fact.accountKey) &&
-      (!hasExplicitValuations || previous.fact.row.policyId)
-    ) {
+    if (previous && !archivedAccountKeys.has(previous.fact.accountKey)) {
       updateTimelineCurrencyTotal(selection.totals, previous.fact, -1);
     }
 
     if (winner) {
       selection.current.set(key, winner);
-      if (
-        !archivedAccountKeys.has(winner.fact.accountKey) &&
-        (!hasExplicitValuations || winner.fact.row.policyId)
-      ) {
+      if (!archivedAccountKeys.has(winner.fact.accountKey)) {
         updateTimelineCurrencyTotal(selection.totals, winner.fact, 1);
       }
     } else {

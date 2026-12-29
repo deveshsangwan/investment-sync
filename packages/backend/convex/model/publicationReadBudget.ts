@@ -7,12 +7,12 @@ export const publicationReadBudgetLimits = {
   requestOverheadBytes: 256 * 1024,
 } as const;
 
-export function publicationReadBudget(
-  receipts: Pick<
-    Doc<"publicationReceipts">,
-    "stage" | "count" | "modelBytesWritten"
-  >[],
-) {
+type ReadBudgetReceipt = Pick<
+  Doc<"publicationReceipts">,
+  "stage" | "count" | "modelBytesWritten"
+>;
+
+export function publicationReadBudget(receipts: ReadBudgetReceipt[]) {
   let modelBytes = 0;
   let documents = 0;
   for (const receipt of receipts) {
@@ -50,12 +50,7 @@ export function publicationReadBudget(
   };
 }
 
-export function requirePublicationReadBudget(
-  receipts: Pick<
-    Doc<"publicationReceipts">,
-    "stage" | "count" | "modelBytesWritten"
-  >[],
-) {
+export function requirePublicationReadBudget(receipts: ReadBudgetReceipt[]) {
   const budget = publicationReadBudget(receipts);
   if (budget.totalBytes > budget.limitBytes)
     capacityError(

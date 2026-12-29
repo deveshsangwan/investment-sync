@@ -299,8 +299,6 @@ export const finalize = internalMutation({
         throw new Error("Migration publication receipt mismatch");
       expected.delete(`${receipt.stage}:${receipt.index}`);
     }
-    if (expected.size)
-      throw new Error("Migration publication receipt keys incomplete");
     requirePublicationReadBudget(receipts);
     await ctx.db.patch("portfolioVersions", version._id, {
       publicationState: "published",

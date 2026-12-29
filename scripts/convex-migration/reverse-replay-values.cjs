@@ -228,9 +228,19 @@ function scaled(value, scale, precision = 28) {
   );
   if ((fraction[scale] ?? "0") >= "5") integer += 1n;
   if (integer >= 10n ** BigInt(precision)) reject("numeric_capacity_exceeded");
-  const digits = integer.toString().padStart(scale + 1, "0");
+
+  return formatScaledInteger(negative ? -integer : integer, scale);
+}
+
+function formatScaledInteger(integer, scale) {
+  const negative = integer < 0n;
+  const digits = (negative ? -integer : integer)
+    .toString()
+    .padStart(scale + 1, "0");
   const decimalPart = scale ? digits.slice(-scale).replace(/0+$/, "") : "";
-  return `${negative && integer !== 0n ? "-" : ""}${scale ? digits.slice(0, -scale) : digits}${decimalPart ? `.${decimalPart}` : ""}`;
+  const whole = scale ? digits.slice(0, -scale) : digits;
+
+  return `${negative ? "-" : ""}${whole}${decimalPart ? `.${decimalPart}` : ""}`;
 }
 
 function subtractScaled(left, right, scale) {
@@ -248,14 +258,9 @@ function subtractScaled(left, right, scale) {
       BigInt(`${whole}${fraction.padEnd(width, "0")}`) * (negative ? -1n : 1n)
     );
   };
+
   const result = integer(left) - integer(right);
-  const digits = (result < 0n ? -result : result)
-    .toString()
-    .padStart(width + 1, "0");
-  return scaled(
-    `${result < 0n ? "-" : ""}${digits.slice(0, -width)}.${digits.slice(-width).replace(/0+$/, "") || "0"}`,
-    scale,
-  );
+  return scaled(formatScaledInteger(result, width), scale);
 }
 
 function optionalScaled(value, scale) {

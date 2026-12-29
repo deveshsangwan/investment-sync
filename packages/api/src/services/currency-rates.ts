@@ -93,7 +93,7 @@ function loadUsdInrRate(
         return Effect.succeed({ rate: persisted, isStale: false });
       }
 
-      if (isSourceWritesPaused()) {
+      function fallback() {
         const stale = newestUsableStale(cached, persisted, now);
 
         return stale
@@ -104,6 +104,8 @@ function loadUsdInrRate(
               }),
             );
       }
+
+      if (isSourceWritesPaused()) return fallback();
 
       return fetchUsdInrRateOnce().pipe(
         Effect.retry({
@@ -131,14 +133,7 @@ function loadUsdInrRate(
             });
           }
 
-          const stale = newestUsableStale(cached, persisted, now);
-          return stale
-            ? Effect.succeed({ rate: stale, isStale: true })
-            : Effect.fail(
-                new CurrencyRateUnavailableError({
-                  message: "USD/INR exchange rate is unavailable",
-                }),
-              );
+          return fallback();
         }),
       );
     }),
@@ -147,20 +142,42 @@ function loadUsdInrRate(
 
 function fetchUsdInrRateOnce() {
   return Effect.tryPromise({
-    try: (signal) => {
+    try: async (signal) => {
       assertSourceWritesAllowed();
 
-      return fetch(FRANKFURTER_USD_INR_URL, {
+      const response = await fetch(FRANKFURTER_USD_INR_URL, {
         headers: { accept: "application/json" },
         signal,
       });
+
+      if (!response.ok) {
+        throw new CurrencyRateProviderError({
+          message: `Frankfurter returned ${response.status}`,
+          retryable: response.status === 429 || response.status >= 500,
+        });
+      }
+
+      try {
+        const payload: unknown = await response.json();
+
+        return payload;
+      } catch (cause) {
+        throw new CurrencyRateProviderError({
+          message: "Frankfurter returned invalid JSON",
+          retryable: false,
+          cause,
+        });
+      }
     },
-    catch: (cause) =>
-      new CurrencyRateProviderError({
+    catch: (cause) => {
+      if (cause instanceof CurrencyRateProviderError) return cause;
+
+      return new CurrencyRateProviderError({
         message: "Frankfurter request failed",
         retryable: !(cause instanceof SourceWritesPausedError),
         cause,
-      }),
+      });
+    },
   }).pipe(
     Effect.timeoutFail({
       duration: RATE_FETCH_TIMEOUT_MS,
@@ -169,25 +186,6 @@ function fetchUsdInrRateOnce() {
           message: "Frankfurter request timed out",
           retryable: true,
         }),
-    }),
-    Effect.flatMap((response) => {
-      if (!response.ok) {
-        return Effect.fail(
-          new CurrencyRateProviderError({
-            message: `Frankfurter returned ${response.status}`,
-            retryable: response.status === 429 || response.status >= 500,
-          }),
-        );
-      }
-      return Effect.tryPromise({
-        try: () => response.json(),
-        catch: (cause) =>
-          new CurrencyRateProviderError({
-            message: "Frankfurter returned invalid JSON",
-            retryable: false,
-            cause,
-          }),
-      });
     }),
     Effect.flatMap((payload) =>
       Schema.decodeUnknown(ratePayloadSchema)(payload).pipe(

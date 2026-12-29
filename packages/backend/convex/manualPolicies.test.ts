@@ -35,17 +35,27 @@ async function setup() {
   const owner = t.withIdentity(identity);
   await owner.mutation(api.users.ensureCurrent);
 
-  async function publish(batchId: Id<"importBatches">) {
+  async function publish(
+    batchId: Id<"importBatches">,
+    { forceFailure = false } = {},
+  ) {
     const batch = await t.run((ctx) => ctx.db.get("importBatches", batchId));
 
-    if (!batch?.publishingVersionId) throw new Error("Expected a publication");
+    const versionId = batch?.publishingVersionId;
+    if (!versionId) throw new Error("Expected a publication");
+
+    if (forceFailure) {
+      await t.run((ctx) =>
+        ctx.db.patch("portfolioVersions", versionId, { forcedFailure: true }),
+      );
+    }
 
     await t.action(internal.actions.publishPortfolio.publishPortfolio, {
-      versionId: batch.publishingVersionId,
+      versionId,
       attempt: batch.publicationAttempt ?? 1,
     });
     expect(await owner.query(api.imports.get, { batchId })).toMatchObject({
-      status: "committed",
+      status: forceFailure ? "parsed" : "committed",
     });
   }
 
@@ -100,7 +110,23 @@ async function setup() {
     return batchId;
   }
 
-  return { t, owner, publish, importWorkbook };
+  async function importedPolicyEdit(name: string) {
+    const policy = (await owner.query(api.manualPolicies.list)).find(
+      (item) => item.name === name,
+    );
+    if (!policy?.entry) throw new Error("Expected imported policy");
+
+    return {
+      ...values,
+      provider: policy.provider,
+      name: policy.name,
+      policyId: policy.id,
+      expectedBatchId: policy.entry.id,
+      requestId: crypto.randomUUID(),
+    };
+  }
+
+  return { t, owner, publish, importWorkbook, importedPolicyEdit };
 }
 
 function importedHolding(name: string, sourceDate = "2026-05-15") {
@@ -313,32 +339,26 @@ describe("manual ULIP policies", () => {
   });
 
   it("does not revive a linked imported policy after a later workbook exits it", async () => {
-    const { owner, publish, importWorkbook } = await setup();
+    const { owner, publish, importWorkbook, importedPolicyEdit } =
+      await setup();
     await importWorkbook([
       importedHolding("To exit"),
       importedHolding("Retained"),
     ]);
-    const policy = (await owner.query(api.manualPolicies.list)).find(
-      (item) => item.name === "To exit",
-    );
-    if (!policy?.entry) throw new Error("Expected imported policy");
     const input = {
-      ...values,
-      provider: policy.provider,
-      name: policy.name,
-      policyId: policy.id,
-      expectedBatchId: policy.entry.id,
+      ...(await importedPolicyEdit("To exit")),
       sourceDate: "2026-10-05",
-      requestId: crypto.randomUUID(),
     };
     const updated = await owner.mutation(api.manualPolicies.updateValue, input);
     await publish(updated.batchId);
     await importWorkbook([importedHolding("Retained", "2026-10-06")]);
     const positions = await owner.query(api.portfolio.positions);
-    expect(positions.exited.some((item) => item.id === policy.id)).toBe(true);
+    expect(positions.exited.some((item) => item.id === input.policyId)).toBe(
+      true,
+    );
     expect(
       (await owner.query(api.manualPolicies.list)).some(
-        (item) => item.id === policy.id,
+        (item) => item.id === input.policyId,
       ),
     ).toBe(false);
     await expect(
@@ -352,6 +372,112 @@ describe("manual ULIP policies", () => {
     await expect(
       owner.mutation(api.manualPolicies.updateValue, input),
     ).resolves.toEqual(updated);
+  });
+
+  it("rejects a reviewed retry after the workbook exits a linked policy", async () => {
+    const { owner, publish, importWorkbook, importedPolicyEdit } =
+      await setup();
+    await importWorkbook([
+      importedHolding("To exit"),
+      importedHolding("Retained"),
+    ]);
+    const input = await importedPolicyEdit("To exit");
+    const { batchId } = await owner.mutation(
+      api.manualPolicies.updateValue,
+      input,
+    );
+    await publish(batchId, { forceFailure: true });
+    await importWorkbook([importedHolding("Retained", "2026-10-06")]);
+
+    const review = await owner.query(api.imports.review, { batchId });
+    if (!review || review.duplicate) throw new Error("Expected a fresh review");
+    await expect(
+      owner.mutation(api.imports.commit, {
+        batchId,
+        reviewedSequence: review.sequence,
+      }),
+    ).rejects.toMatchObject({ data: { code: "NOT_FOUND" } });
+    expect((await owner.query(api.portfolio.positions)).exited).toMatchObject([
+      { id: input.policyId },
+    ]);
+    expect(await owner.query(api.imports.get, { batchId })).toMatchObject({
+      status: "parsed",
+      publicationAttempt: 1,
+    });
+  });
+
+  it.each([false, true])(
+    "rejects stale linked edits after a newer workbook value (failed manual publication: %s)",
+    async (forceFailure) => {
+      const { owner, publish, importWorkbook, importedPolicyEdit } =
+        await setup();
+      await importWorkbook([importedHolding("Still current")]);
+      const input = await importedPolicyEdit("Still current");
+      const manual = await owner.mutation(api.manualPolicies.updateValue, {
+        ...input,
+        sourceDate: "2026-10-03",
+      });
+      await publish(manual.batchId, { forceFailure });
+      expect(await owner.query(api.manualPolicies.list)).toMatchObject([
+        { entry: { id: manual.batchId } },
+      ]);
+
+      const workbookId = await importWorkbook([
+        {
+          ...importedHolding("Still current", "2026-10-06"),
+          currentValue: "375",
+        },
+      ]);
+      await expect(
+        owner.mutation(api.manualPolicies.updateValue, {
+          ...input,
+          expectedBatchId: manual.batchId,
+          requestId: crypto.randomUUID(),
+        }),
+      ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
+      if (forceFailure) {
+        await expect(
+          owner.mutation(api.imports.commit, { batchId: manual.batchId }),
+        ).rejects.toMatchObject({ data: { code: "CONFLICT" } });
+      }
+
+      expect(await owner.query(api.manualPolicies.list)).toMatchObject([
+        {
+          values: { currentValue: "375" },
+          entry: { id: workbookId },
+          draftValues: null,
+        },
+      ]);
+      const next = await owner.mutation(api.manualPolicies.updateValue, {
+        ...input,
+        expectedBatchId: workbookId,
+        requestId: crypto.randomUUID(),
+      });
+      await publish(next.batchId);
+      expect(await owner.query(api.manualPolicies.list)).toMatchObject([
+        { values: { currentValue: "200718" }, entry: { id: next.batchId } },
+      ]);
+    },
+  );
+
+  it("keeps a backdated manual edit as the revision while showing the latest workbook value", async () => {
+    const { owner, publish, importWorkbook, importedPolicyEdit } =
+      await setup();
+    await importWorkbook([importedHolding("Still current", "2026-10-06")]);
+    const { batchId } = await owner.mutation(api.manualPolicies.updateValue, {
+      ...(await importedPolicyEdit("Still current")),
+      sourceDate: "2026-10-03",
+    });
+    await publish(batchId, { forceFailure: true });
+    await owner.mutation(api.imports.commit, { batchId });
+    await publish(batchId);
+
+    expect(await owner.query(api.manualPolicies.list)).toMatchObject([
+      {
+        entry: { id: batchId, status: "committed" },
+        values: { sourceDate: "2026-10-06", currentValue: "120" },
+      },
+    ]);
   });
 
   it("updates a saved imported holding whose expired source batch is parsed", async () => {
@@ -693,6 +819,49 @@ describe("manual ULIP policies", () => {
     ).rejects.toMatchObject({ data: { code: "NOT_FOUND" } });
   });
 
+  it("replays a creation at capacity but blocks new policies and first workbook links", async () => {
+    const { t, owner, publish, importWorkbook, importedPolicyEdit } =
+      await setup();
+    await importWorkbook([importedHolding("Needs a link")]);
+    const firstLink = await importedPolicyEdit("Needs a link");
+
+    const input = { ...values, requestId: crypto.randomUUID() };
+    const created = await owner.mutation(api.manualPolicies.create, input);
+    await publish(created.batchId);
+    const { householdId } = await owner.query(api.users.current);
+    await t.run(async (ctx) => {
+      for (let i = 1; i < 64; i++) {
+        await ctx.db.insert("manualPolicies", {
+          householdId,
+          name: `Policy ${i}`,
+          provider: values.provider,
+          createdAt: Date.now(),
+        });
+      }
+    });
+
+    await expect(
+      owner.mutation(api.manualPolicies.create, input),
+    ).resolves.toEqual(created);
+    await expect(
+      owner.mutation(api.manualPolicies.create, {
+        ...input,
+        requestId: crypto.randomUUID(),
+      }),
+    ).rejects.toMatchObject({ data: { code: "CAPACITY" } });
+    await expect(
+      owner.mutation(api.manualPolicies.updateValue, firstLink),
+    ).rejects.toMatchObject({ data: { code: "CAPACITY" } });
+    const next = await owner.mutation(api.manualPolicies.updateValue, {
+      ...values,
+      policyId: created.policyId,
+      expectedBatchId: created.batchId,
+      currentValue: "220000",
+      requestId: crypto.randomUUID(),
+    });
+    await publish(next.batchId);
+  });
+
   it("rejects malformed inputs and future dates before writing and respects the write freeze", async () => {
     const { t, owner } = await setup();
     for (const invalid of [
@@ -728,7 +897,7 @@ describe("manual ULIP policies", () => {
   });
 
   it("retains the last saved value after publication failure and rejects a replaced retry", async () => {
-    const { t, owner, publish } = await setup();
+    const { owner, publish } = await setup();
     const first = await owner.mutation(api.manualPolicies.create, {
       ...values,
       requestId: crypto.randomUUID(),
@@ -741,20 +910,7 @@ describe("manual ULIP policies", () => {
       currentValue: "210000",
       requestId: crypto.randomUUID(),
     });
-    const batch = await t.run(async (ctx) => {
-      const batch = await ctx.db.get("importBatches", failed.batchId);
-      if (!batch?.publishingVersionId)
-        throw new Error("Expected a publication");
-      await ctx.db.patch("portfolioVersions", batch.publishingVersionId, {
-        forcedFailure: true,
-      });
-      return batch;
-    });
-    if (!batch.publishingVersionId) throw new Error("Expected a publication");
-    await t.action(internal.actions.publishPortfolio.publishPortfolio, {
-      versionId: batch.publishingVersionId,
-      attempt: 1,
-    });
+    await publish(failed.batchId, { forceFailure: true });
 
     const policy = (await owner.query(api.manualPolicies.list))[0];
     expect(policy?.entry).toMatchObject({ status: "parsed" });

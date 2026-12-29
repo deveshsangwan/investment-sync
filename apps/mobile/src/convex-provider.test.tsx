@@ -5,21 +5,6 @@ import { getFunctionName } from "convex/server";
 import { MobilePortfolioProvider } from "./convex-provider";
 
 const { state, FakeClient } = vi.hoisted(() => {
-  function deferred<T>() {
-    let resolve: (value: T) => void = () => {
-      throw new Error("Not initialized");
-    };
-    let reject: (error: Error) => void = () => {
-      throw new Error("Not initialized");
-    };
-    const promise = new Promise<T>((accept, fail) => {
-      resolve = accept;
-      reject = fail;
-    });
-
-    return { promise, resolve, reject };
-  }
-
   const state = {
     auth: {
       isLoaded: true,
@@ -39,7 +24,7 @@ const { state, FakeClient } = vi.hoisted(() => {
 
   class FakeClient {
     static instances: FakeClient[] = [];
-    provisioning = deferred<string>();
+    provisioning = Promise.withResolvers<string>();
     close = vi.fn(() => Promise.resolve());
     clearAuth = vi.fn();
     fetchToken?: (options: {
@@ -238,8 +223,10 @@ describe("native Convex session", () => {
       await render();
       const oldClient = latestClient();
       await authenticate(oldClient);
+
       if (change === "user") state.auth.userId = "owner-b";
-      state.auth.sessionId = "session-b";
+      else state.auth.sessionId = "session-b";
+
       await update();
       const newClient = latestClient();
       expect(newClient).not.toBe(oldClient);
