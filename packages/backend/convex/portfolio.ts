@@ -1,7 +1,4 @@
-import {
-  valuePortfolioPublication,
-  type PortfolioProjection,
-} from "@investment-sync/portfolio-domain";
+import { valuePortfolioPublication } from "@investment-sync/portfolio-domain";
 import { v } from "convex/values";
 import { query } from "./_generated/server";
 import {
@@ -13,6 +10,7 @@ import { readValuationQuote, readHistoricalRates } from "./model/currencyRates";
 import {
   activePortfolio,
   assetClassProjection,
+  emptyProjection,
   holdingDetailProjection,
   logPortfolioRead,
   overviewProjection,
@@ -170,17 +168,3 @@ export const assetClassDetail = query({
     return value;
   },
 });
-
-function emptyProjection(): PortfolioProjection {
-  return {
-    projectorVersion: "portfolio-v1",
-    asOfDate: null,
-    positions: [],
-    totals: [],
-    assetClasses: [],
-    timeline: [],
-    hasExplicitValuations: false,
-    valuations: [],
-    cashFlows: [],
-  };
-}

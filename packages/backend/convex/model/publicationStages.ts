@@ -1,10 +1,12 @@
-import { ConvexError, v } from "convex/values";
+import type { IdentifiedFact } from "@investment-sync/portfolio-domain";
+import { ConvexError, v, type Infer } from "convex/values";
 import { z } from "zod";
 import {
   assetClassSchema,
   currencySchema,
 } from "@investment-sync/importers/types";
 import { exactNormalizedImportRowSchema } from "@investment-sync/importers/exact-types";
+import type { projectionRecords } from "./publicationProjection";
 import { provenanceSchema } from "./portfolioEncoding";
 import { digest, utf8Bytes } from "./importLimits";
 
@@ -33,13 +35,7 @@ export const publicationLimits = {
 } as const;
 
 export function manifestDigest(
-  manifest: Array<{
-    stage: string;
-    index: number;
-    count: number;
-    bytes: number;
-    digest: string;
-  }>,
+  manifest: Infer<typeof publicationReceiptValidator>[],
 ) {
   return digest(
     JSON.stringify(
@@ -147,6 +143,45 @@ export const identifiedFactSchema = z.object({
 
 export function parseJson(json: string): unknown {
   return JSON.parse(json);
+}
+
+export function publicationPackets(
+  records: ReturnType<typeof projectionRecords>,
+  facts?: IdentifiedFact[],
+) {
+  const packets = [];
+  const manifest = [];
+  for (const stage of [
+    "history",
+    "positions",
+    "scopes",
+    "summary",
+    "assets",
+    "timeline",
+    "facts",
+  ] as const) {
+    const rows = stage === "facts" ? facts : records[stage];
+    if (!rows) continue;
+
+    const chunks = publicationPayloadChunks(
+      rows,
+      stage === "scopes"
+        ? records.scopes.map((scope) => scope.historyKeys.length)
+        : undefined,
+    );
+    for (const [index, { payloadJson, count }] of chunks.entries()) {
+      packets.push({ stage, index, payloadJson });
+      manifest.push({
+        stage,
+        index,
+        count,
+        bytes: utf8Bytes(payloadJson),
+        digest: digest(payloadJson),
+      });
+    }
+  }
+
+  return { packets, manifest };
 }
 
 export function publicationPayloadChunks(

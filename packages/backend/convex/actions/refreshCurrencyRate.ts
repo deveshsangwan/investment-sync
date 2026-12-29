@@ -145,7 +145,15 @@ async function fetchRateOnce() {
 }
 
 function isRatePayload(value: unknown): value is { rate: number } {
-  if (typeof value !== "object" || value === null || !("rate" in value))
+  if (
+    typeof value !== "object" ||
+    value === null ||
+    !("base" in value) ||
+    value.base !== "USD" ||
+    !("quote" in value) ||
+    value.quote !== "INR" ||
+    !("rate" in value)
+  )
     return false;
 
   const rate = value.rate;
@@ -163,7 +171,10 @@ type HistoricalRequests = {
 };
 
 export const refreshHistoricalCurrencyRates = internalAction({
-  args: { cursor: v.optional(v.union(v.string(), v.null())) },
+  args: {
+    cursor: v.optional(v.union(v.string(), v.null())),
+    afterDate: v.optional(v.string()),
+  },
   returns: v.object({ saved: v.number(), failed: v.number() }),
   handler: async (ctx, args): Promise<{ saved: number; failed: number }> => {
     if (hasMigrationWriteFreeze()) return { saved: 0, failed: 0 };
@@ -173,6 +184,7 @@ export const refreshHistoricalCurrencyRates = internalAction({
       internal.currencyRates.historicalRequests,
       {
         cursor,
+        afterDate: args.afterDate,
         beforeDate: new Date().toISOString().slice(0, 10),
       },
     );
@@ -196,17 +208,16 @@ export const refreshHistoricalCurrencyRates = internalAction({
       { quotes },
     );
 
-    // Retry failed dates on the next cron, rather than looping on an outage.
-    const nextCursor =
-      requests.hasMoreDates && failed === 0
-        ? cursor
-        : requests.continuationCursor;
-    if ((requests.hasMoreDates && failed === 0) || nextCursor !== null)
+    // Move past every attempted date. The next cron retries uncached failures.
+    if (requests.hasMoreDates || requests.continuationCursor !== null) {
       await ctx.scheduler.runAfter(
         0,
         internal.actions.refreshCurrencyRate.refreshHistoricalCurrencyRates,
-        { cursor: nextCursor },
+        requests.hasMoreDates
+          ? { cursor, afterDate: requests.dates.at(-1) }
+          : { cursor: requests.continuationCursor },
       );
+    }
 
     return { saved, failed };
   },
@@ -247,10 +258,6 @@ async function fetchHistoricalRate(date: string) {
       !isRatePayload(payload) ||
       !("date" in payload) ||
       typeof payload.date !== "string" ||
-      !("base" in payload) ||
-      payload.base !== "USD" ||
-      !("quote" in payload) ||
-      payload.quote !== "INR" ||
       !/^\d{4}-\d{2}-\d{2}$/.test(payload.date) ||
       !Number.isFinite(Date.parse(payload.date)) ||
       new Date(payload.date).toISOString().slice(0, 10) !== payload.date ||

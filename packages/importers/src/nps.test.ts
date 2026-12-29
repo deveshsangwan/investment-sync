@@ -1,5 +1,20 @@
 import { describe, expect, it } from "vitest";
-import { detectImporter, npsDetailsSchema, parseImportFile } from "./index";
+import {
+  detectImporter,
+  npsDetailsSchema,
+  parseImportFile,
+  type ParseResult,
+} from "./index";
+
+function firstHolding(result: ParseResult) {
+  const holding = result.rows[0];
+
+  if (holding?.kind !== "holding") {
+    throw new Error("Expected one normalized NPS holding");
+  }
+
+  return holding;
+}
 
 describe("NPS portal CSV importer", () => {
   it("parses one aggregate holding with allocation and statement activity", () => {
@@ -11,7 +26,7 @@ describe("NPS portal CSV importer", () => {
     expect(result.sourceType).toBe("nps_csv");
     expect(result.warnings).toEqual([]);
     expect(result.rows).toHaveLength(1);
-    const holding = result.rows[0];
+    const holding = firstHolding(result);
     expect(holding).toMatchObject({
       kind: "holding",
       sourceType: "nps_csv",
@@ -25,9 +40,6 @@ describe("NPS portal CSV importer", () => {
       currentValue: 1000,
       pnlAmount: 100,
     });
-    if (!holding || holding.kind !== "holding") {
-      throw new Error("Expected one normalized NPS holding");
-    }
     expect(holding.metadata).toMatchObject({
       sourceSheet: "NPS",
       xirr: 10,
@@ -106,11 +118,7 @@ describe("NPS portal CSV importer", () => {
       fileName: "nps.csv",
       content: Buffer.from(npsCsv({ includeActivity: false })),
     });
-    const holding = result.rows[0];
-    expect(holding?.kind).toBe("holding");
-    if (!holding || holding.kind !== "holding") {
-      throw new Error("Expected one normalized NPS holding");
-    }
+    const holding = firstHolding(result);
     expect(npsDetailsSchema.parse(holding.metadata.npsDetails)).toMatchObject({
       contributionEvents: [],
       activities: [],
@@ -126,10 +134,7 @@ describe("NPS portal CSV importer", () => {
       fileName: "nps.csv",
       content: Buffer.from(content),
     });
-    const holding = result.rows[0];
-    if (!holding || holding.kind !== "holding") {
-      throw new Error("Expected one normalized NPS holding");
-    }
+    const holding = firstHolding(result);
 
     expect(npsDetailsSchema.parse(holding.metadata.npsDetails)).toMatchObject({
       contributionEvents: [],
@@ -163,10 +168,7 @@ describe("NPS portal CSV importer", () => {
       fileName: "nps.csv",
       content: Buffer.from(content),
     });
-    const holding = result.rows[0];
-    if (!holding || holding.kind !== "holding") {
-      throw new Error("Expected one normalized NPS holding");
-    }
+    const holding = firstHolding(result);
 
     expect(
       npsDetailsSchema.parse(holding.metadata.npsDetails).contributionEvents,
@@ -190,10 +192,7 @@ describe("NPS portal CSV importer", () => {
       fileName: "nps.csv",
       content: Buffer.from(content),
     });
-    const holding = result.rows[0];
-    if (!holding || holding.kind !== "holding") {
-      throw new Error("Expected one normalized NPS holding");
-    }
+    const holding = firstHolding(result);
 
     expect(holding.metadata).not.toHaveProperty("xirr");
     expect(result.warnings).toContain(
@@ -226,10 +225,7 @@ describe("NPS portal CSV importer", () => {
       fileName: "nps.csv",
       content: Buffer.from(content),
     });
-    const holding = result.rows[0];
-    if (!holding || holding.kind !== "holding") {
-      throw new Error("Expected one normalized NPS holding");
-    }
+    const holding = firstHolding(result);
 
     expect(
       npsDetailsSchema.parse(holding.metadata.npsDetails).contributionEvents,
@@ -252,6 +248,28 @@ describe("NPS portal CSV importer", () => {
     );
   });
 
+  it.each(["", "-"])(
+    "treats blank or dashed contribution parts as zero without warnings: %j",
+    (blank) => {
+      const content = npsCsv().replace(
+        "Contribution,Portal,100,0,100",
+        `Contribution,Portal,${blank},${blank},0`,
+      );
+      const result = parseImportFile({
+        fileName: "nps.csv",
+        content: Buffer.from(content),
+      });
+      const holding = firstHolding(result);
+
+      expect(result.warnings).toEqual([]);
+      expect(
+        npsDetailsSchema.parse(holding.metadata.npsDetails).contributionEvents,
+      ).toMatchObject([
+        { employeeAmount: 0, employerAmount: 0, totalAmount: 0 },
+      ]);
+    },
+  );
+
   it("accepts portal spacing drift and implicit contribution labels", () => {
     const content = npsCsv()
       .replace(
@@ -271,10 +289,7 @@ describe("NPS portal CSV importer", () => {
       fileName: "nps.csv",
       content: Buffer.from(content),
     });
-    const holding = result.rows[0];
-    if (!holding || holding.kind !== "holding") {
-      throw new Error("Expected one normalized NPS holding");
-    }
+    const holding = firstHolding(result);
 
     expect(
       npsDetailsSchema.parse(holding.metadata.npsDetails).contributionEvents[0],
@@ -387,6 +402,9 @@ describe("NPS portal CSV importer", () => {
     } catch (error) {
       errorText = error instanceof Error ? error.message : String(error);
     }
+    expect(errorText).toContain(
+      "NPS Investment Summary is missing its values row",
+    );
     expect(errorText).not.toContain(privateName);
     expect(errorText).not.toContain(privatePran);
   });

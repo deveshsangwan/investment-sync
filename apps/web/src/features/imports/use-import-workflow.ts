@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, type Id } from "@investment-sync/backend/api";
 import { clientErrorMessage } from "@investment-sync/backend/errors";
 import { publicImportLimits } from "@investment-sync/backend/import-limits";
@@ -32,9 +32,7 @@ export function useImportWorkflow(isOwner: boolean) {
   const rowsJson = review && !review.duplicate ? review.rowsJson : undefined;
   const preview = useMemo(() => parsePreview(rowsJson), [rowsJson]);
 
-  useEffect(() => {
-    if (isOwner) return;
-
+  const cancelOperations = useCallback(() => {
     generation.current += 1;
     uploadController.current?.abort();
     uploadController.current = null;
@@ -44,7 +42,11 @@ export function useImportWorkflow(isOwner: boolean) {
     setIsRetrying(false);
     setIsCommitPending(false);
     setPublicationExpectation(null);
-  }, [isOwner]);
+  }, []);
+
+  useEffect(() => {
+    if (!isOwner) cancelOperations();
+  }, [isOwner, cancelOperations]);
 
   useEffect(() => {
     return () => {
@@ -113,7 +115,6 @@ export function useImportWorkflow(isOwner: boolean) {
         setError("The upload response was invalid. Please try again.");
         return null;
       }
-      if (attempt !== generation.current) return null;
 
       await attachUpload({
         batchId: reservation.batchId,
@@ -201,17 +202,9 @@ export function useImportWorkflow(isOwner: boolean) {
   }
 
   function reset() {
-    generation.current += 1;
-    uploadController.current?.abort();
-    uploadController.current = null;
-    operationInProgress.current = false;
-    operationGeneration.current += 1;
+    cancelOperations();
     setBatchId(null);
     setError(null);
-    setIsUploading(false);
-    setIsRetrying(false);
-    setIsCommitPending(false);
-    setPublicationExpectation(null);
   }
 
   return {

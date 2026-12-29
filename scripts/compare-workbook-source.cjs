@@ -3,36 +3,40 @@ const path = require("node:path");
 const XLSX = require("../packages/importers/node_modules/xlsx");
 const postgres = require("../packages/db/node_modules/postgres");
 
-loadEnvFile(path.resolve(process.cwd(), ".env.local"));
-loadEnvFile(path.resolve(process.cwd(), "apps/web/.env.local"));
-loadEnvFile(path.resolve(process.cwd(), "packages/db/.env.local"));
-
-const workbookPath = process.argv[2];
-
-if (!workbookPath) {
-  console.error(
-    "Usage: node scripts/compare-workbook-source.cjs <workbook.xlsx>",
-  );
-  process.exit(1);
-}
-
-const sql = postgres(process.env.DATABASE_URL, {
-  max: 1,
-  prepare: false,
-});
-
-main()
-  .catch((error) => {
+if (require.main === module) {
+  main().catch((error) => {
     console.error(error);
     process.exitCode = 1;
-  })
-  .finally(async () => {
-    await sql.end();
   });
+}
 
 async function main() {
+  const [, , workbookPath, householdId] = process.argv;
+  if (!workbookPath || !householdId) {
+    throw new Error(
+      "Usage: node scripts/compare-workbook-source.cjs <workbook.xlsx> <household-id>",
+    );
+  }
+
+  loadEnvFile(path.resolve(process.cwd(), ".env.local"));
+  loadEnvFile(path.resolve(process.cwd(), "apps/web/.env.local"));
+  loadEnvFile(path.resolve(process.cwd(), "packages/db/.env.local"));
+
+  const sql = postgres(process.env.DATABASE_URL, {
+    max: 1,
+    prepare: false,
+  });
+
+  try {
+    const db = await loadCurrentDbHoldings(sql, householdId);
+    printComparison(workbookPath, db);
+  } finally {
+    await sql.end();
+  }
+}
+
+function printComparison(workbookPath, db) {
   const file = parseWorkbook(workbookPath);
-  const db = await loadCurrentDbHoldings();
   const currentComparison = compareHoldings(
     file.currentHoldings,
     db.currentHoldings,
@@ -79,6 +83,13 @@ function parseWorkbook(filePath) {
   const allHoldings = [];
 
   const add = (holding) => {
+    holding.accountName =
+      {
+        "Stock Investments": "Indian Stocks",
+        ULIPS: "ULIPs",
+        "US stocks": "US Stocks",
+      }[holding.sheet] ?? holding.sheet;
+    holding.provider = holding.assetClass === "nps" ? "NPS" : "Manual Workbook";
     const key = canonicalKey(holding);
     allHoldings.push({ ...holding, key });
   };
@@ -113,7 +124,7 @@ function parseWorkbook(filePath) {
   parseBlockSheet(rows("Crypto"), initialDate, add, {
     sheet: "Crypto",
     assetClass: "crypto",
-    currency: "OTHER",
+    currency: "INR",
     nameColumn: 0,
     quantityColumn: 1,
     investedColumn: 2,
@@ -131,14 +142,24 @@ function parseWorkbook(filePath) {
   });
 
   let npsDate = initialDate;
-  for (const row of rows("NPS")) {
-    const date = toIsoDate(row[0]);
-    if (date) {
-      npsDate = date;
+  const [headers = [], ...nps] = rows("NPS");
+  const columns = headers.map((cell) => String(cell).trim().toLowerCase());
+  const value = columns.findIndex((label) =>
+    ["value", "current value"].includes(label),
+  );
+  const contribution = columns.findIndex((label) =>
+    ["contribution", "invested amount", "investment amount"].includes(label),
+  );
+  if (nps.length && (value < 0 || contribution < 0))
+    throw new Error("Missing NPS value or contribution column");
+
+  for (const row of nps) {
+    const current = parseNumber(row[value]);
+    const invested = parseNumber(row[contribution]);
+    if (current === undefined && invested === undefined) {
+      npsDate = toIsoDate(row[0]) ?? npsDate;
       continue;
     }
-    const current = parseNumber(row[0]);
-    const invested = parseNumber(row[2]);
     if (npsDate && current !== undefined && invested !== undefined) {
       add({
         sheet: "NPS",
@@ -206,10 +227,10 @@ function parseBlockSheet(rows, initialDate, add, options) {
   }
 }
 
-async function loadCurrentDbHoldings() {
+async function loadCurrentDbHoldings(sql, householdId) {
   const rows = await sql`
     select
-      hs.id,
+      hs.id, hs.account_id,
       hs.snapshot_date,
       a.name as account_name,
       a.provider,
@@ -224,7 +245,7 @@ async function loadCurrentDbHoldings() {
     from holding_snapshots hs
     inner join accounts a on hs.account_id = a.id
     inner join instruments i on hs.instrument_id = i.id
-    where not (
+    where hs.household_id = ${householdId} and a.household_id = hs.household_id and not (
       coalesce(hs.source_payload->>'isAggregate', 'false') = 'true'
       or coalesce(hs.source_payload->>'sourceSheet', '') = 'Investment Portfolio'
       or i.name ilike '% Summary'
@@ -233,7 +254,10 @@ async function loadCurrentDbHoldings() {
   `;
   const historicalHoldings = rows.map((row) => ({
     id: row.id,
+    accountId: row.account_id,
     key: canonicalKey({
+      accountName: row.account_name,
+      provider: row.provider,
       assetClass: row.asset_class,
       symbol: row.symbol,
       name: row.instrument_name,
@@ -252,132 +276,117 @@ async function loadCurrentDbHoldings() {
   }));
 
   const latestDateBySourceGroup = new Map();
-  for (const row of rows) {
-    row.date = toIsoDate(row.snapshot_date);
-    const key = sourceGroupKey(row);
-    const current = latestDateBySourceGroup.get(key);
-    if (!current || row.date > current) {
-      latestDateBySourceGroup.set(key, row.date);
-    }
+  for (const holding of historicalHoldings) {
+    const key = sourceGroupKey(holding);
+    if (!latestDateBySourceGroup.has(key))
+      latestDateBySourceGroup.set(key, holding.date);
   }
 
-  const sourceCurrentRows = rows.filter(
-    (row) => row.date === latestDateBySourceGroup.get(sourceGroupKey(row)),
+  const currentHoldings = historicalHoldings.filter(
+    (holding) =>
+      holding.date === latestDateBySourceGroup.get(sourceGroupKey(holding)),
   );
-  const selected = new Map();
-  for (const row of sourceCurrentRows) {
-    const holding = {
-      id: row.id,
-      key: canonicalKey({
-        assetClass: row.asset_class,
-        symbol: row.symbol,
-        name: row.instrument_name,
-        currency: row.currency,
-      }),
-      date: row.date,
-      assetClass: row.asset_class,
-      currency: row.currency,
-      name: row.instrument_name,
-      symbol: row.symbol,
-      quantity: row.quantity === null ? undefined : Number(row.quantity),
-      invested: Number(row.invested_amount),
-      current: Number(row.current_value),
-      provider: row.provider,
-      source: row.source_payload?.sourceSheet ?? null,
-    };
-    const current = selected.get(holding.key);
-    if (!current || holding.date > current.date) {
-      selected.set(holding.key, holding);
-    }
-  }
-
-  return {
-    historicalHoldings,
-    currentHoldings: [...selected.values()].sort((a, b) =>
-      a.key.localeCompare(b.key),
-    ),
-  };
+  return { historicalHoldings, currentHoldings };
 }
 
 function compareHoldings(fileHoldings, dbHoldings) {
-  const fileMap = new Map(
-    fileHoldings.map((holding) => [holding.key, holding]),
-  );
-  const dbMap = new Map(dbHoldings.map((holding) => [holding.key, holding]));
+  const remaining = Map.groupBy(dbHoldings, (holding) => holding.key);
   const missingInDb = [];
-  const extraInDb = [];
   const mismatched = [];
 
-  for (const [key, fileHolding] of fileMap) {
-    const dbHolding = dbMap.get(key);
-    if (!dbHolding) {
+  for (const fileHolding of fileHoldings) {
+    const { key } = fileHolding;
+    const candidates = remaining.get(key);
+    if (!candidates?.length) {
       missingInDb.push(fileHolding);
       continue;
     }
 
-    const diffs = {};
-    if (
-      fileHolding.quantity !== undefined &&
-      dbHolding.quantity !== undefined &&
-      !sameNumber(fileHolding.quantity, dbHolding.quantity, 0.000001)
-    ) {
-      diffs.quantity = { file: fileHolding.quantity, db: dbHolding.quantity };
+    const match = candidates.findIndex(
+      (holding) => Object.keys(differences(fileHolding, holding)).length === 0,
+    );
+    if (match >= 0) {
+      candidates.splice(match, 1);
+      continue;
     }
-    if (!sameNumber(fileHolding.invested, dbHolding.invested, 0.02)) {
-      diffs.invested = { file: fileHolding.invested, db: dbHolding.invested };
-    }
-    if (!sameNumber(fileHolding.current, dbHolding.current, 0.02)) {
-      diffs.current = { file: fileHolding.current, db: dbHolding.current };
-    }
-    if (fileHolding.date !== dbHolding.date) {
-      diffs.date = {
-        file: fileHolding.date,
-        db: dbHolding.date,
-        provider: dbHolding.provider,
-        source: dbHolding.source,
-      };
-    }
-
-    if (Object.keys(diffs).length > 0) {
-      mismatched.push({
-        key,
-        name: fileHolding.name,
-        symbol: fileHolding.symbol,
-        assetClass: fileHolding.assetClass,
-        diffs,
-      });
-    }
+    missingInDb.push(fileHolding);
   }
 
-  for (const [key, dbHolding] of dbMap) {
-    if (!fileMap.has(key)) {
-      extraInDb.push(dbHolding);
+  // Pair mismatches only after consuming exact matches, regardless of input order.
+  const unmatched = [];
+  for (const holding of missingInDb) {
+    const candidate = remaining.get(holding.key)?.pop();
+    if (!candidate) {
+      unmatched.push(holding);
+      continue;
     }
+    const { key, name, symbol, assetClass } = holding;
+    mismatched.push({
+      key,
+      name,
+      symbol,
+      assetClass,
+      diffs: differences(holding, candidate),
+    });
   }
 
+  const extraInDb = [...remaining.values()].flat();
   return {
-    missingInDbCount: missingInDb.length,
+    missingInDbCount: unmatched.length,
     extraInDbCount: extraInDb.length,
     mismatchedCount: mismatched.length,
-    missingInDb,
+    missingInDb: unmatched,
     extraInDb,
     mismatched,
   };
 }
 
+function differences(fileHolding, dbHolding) {
+  const diffs = {};
+  if (
+    fileHolding.quantity !== undefined &&
+    dbHolding.quantity !== undefined &&
+    !sameNumber(fileHolding.quantity, dbHolding.quantity, 0.000001)
+  ) {
+    diffs.quantity = { file: fileHolding.quantity, db: dbHolding.quantity };
+  }
+  if (!sameNumber(fileHolding.invested, dbHolding.invested, 0.02)) {
+    diffs.invested = { file: fileHolding.invested, db: dbHolding.invested };
+  }
+  if (!sameNumber(fileHolding.current, dbHolding.current, 0.02)) {
+    diffs.current = { file: fileHolding.current, db: dbHolding.current };
+  }
+  if (fileHolding.date !== dbHolding.date) {
+    diffs.date = {
+      file: fileHolding.date,
+      db: dbHolding.date,
+      provider: dbHolding.provider,
+      source: dbHolding.source,
+    };
+  }
+
+  return diffs;
+}
+
 function compareHistoricalSnapshots(fileHoldings, dbHoldings) {
-  const dbKeys = new Set(dbHoldings.map(snapshotKey));
-  const fileKeys = new Set(fileHoldings.map(snapshotKey));
+  const available = new Map();
+  for (const holding of dbHoldings) {
+    const key = snapshotKey(holding);
+    available.set(key, (available.get(key) ?? 0) + 1);
+  }
+  const missing = fileHoldings.filter((holding) => {
+    const key = snapshotKey(holding);
+    const count = available.get(key);
+    if (!count) return true;
+
+    available.set(key, count - 1);
+    return false;
+  });
   return {
-    missingHistoricalSnapshotsInDb: fileHoldings
-      .filter((holding) => !dbKeys.has(snapshotKey(holding)))
-      .slice(0, 100),
-    missingHistoricalSnapshotsInDbCount: fileHoldings.filter(
-      (holding) => !dbKeys.has(snapshotKey(holding)),
-    ).length,
-    extraHistoricalSnapshotsInDbCount: dbHoldings.filter(
-      (holding) => !fileKeys.has(snapshotKey(holding)),
-    ).length,
+    missingHistoricalSnapshotsInDb: missing.slice(0, 100),
+    missingHistoricalSnapshotsInDbCount: missing.length,
+    extraHistoricalSnapshotsInDbCount:
+      dbHoldings.length - (fileHoldings.length - missing.length),
   };
 }
 
@@ -402,22 +411,23 @@ function firstPortfolioDate(rows) {
   }
 }
 
-function sourceGroupKey(row) {
-  return [
-    row.account_name,
-    row.provider,
-    row.asset_class,
-    row.currency,
-    row.source_payload?.sourceSheet ?? "",
-  ].join("|");
+function sourceGroupKey(holding) {
+  return JSON.stringify([
+    holding.accountId,
+    holding.assetClass,
+    holding.currency,
+    holding.source,
+  ]);
 }
 
 function canonicalKey(holding) {
-  return [
+  return JSON.stringify([
+    holding.accountName,
+    holding.provider,
     holding.assetClass,
     holding.symbol?.trim().toUpperCase() || holding.name.trim().toUpperCase(),
     holding.currency,
-  ].join("|");
+  ]);
 }
 
 function summarizeByClass(holdings) {
@@ -431,7 +441,10 @@ function parseNumber(value) {
   if (typeof value === "number") {
     return Number.isFinite(value) ? value : undefined;
   }
-  const parsed = Number(String(value ?? "").replace(/[^0-9.-]/g, ""));
+  if (typeof value !== "string") return undefined;
+  const cleaned = value.replace(/[₹$,\s]/g, "");
+  if (!cleaned) return undefined;
+  const parsed = Number(cleaned);
   return Number.isFinite(parsed) ? parsed : undefined;
 }
 
@@ -443,6 +456,7 @@ function toIsoDate(value) {
   if (value instanceof Date && !Number.isNaN(value.getTime())) {
     return value.toISOString().slice(0, 10);
   }
+  if (typeof value !== "string" || !value.trim()) return undefined;
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime())
     ? undefined
@@ -464,3 +478,10 @@ function loadEnvFile(filePath) {
     process.env[key] ??= value;
   }
 }
+
+module.exports = {
+  parseWorkbook,
+  compareHoldings,
+  compareHistoricalSnapshots,
+  loadCurrentDbHoldings,
+};

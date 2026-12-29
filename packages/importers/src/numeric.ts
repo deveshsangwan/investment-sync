@@ -23,7 +23,10 @@ export function canonicalizeDecimal(value: string): CanonicalDecimal {
   }
 
   const decimal = new FinancialDecimal(value);
-  if (!decimal.isFinite() || Math.abs(decimal.e) > 127) {
+  // Decimal.js silently rounds a nonzero input below its minimum exponent to zero.
+  const underflowed = decimal.isZero() && /^[+-]?[\d.]*[1-9]/.test(value);
+
+  if (underflowed || !decimal.isFinite() || Math.abs(decimal.e) > 127) {
     throw new Error("Decimal is outside the supported source range");
   }
 
@@ -41,14 +44,7 @@ export function decimalFromLegacyNumber(value: number): CanonicalDecimal {
 }
 
 export function decimalToDisplayNumber(value: CanonicalDecimal): number {
-  const result = Number(canonicalDecimalSchema.parse(value));
-  if (!Number.isFinite(result)) {
-    throw new Error(
-      "Financial value cannot be represented as a finite display number",
-    );
-  }
-
-  return result;
+  return Number(canonicalDecimalSchema.parse(value));
 }
 
 export function parseSourceDecimal(

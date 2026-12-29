@@ -3,7 +3,7 @@
 import { useEffect, useState } from "react";
 import { useAction, useMutation } from "convex/react";
 import type { FunctionReturnType } from "convex/server";
-import { api } from "@investment-sync/backend/api";
+import { api, type Id } from "@investment-sync/backend/api";
 import { useCachedQuery } from "../../app/query-cache-provider";
 import { Panel } from "../../components/portfolio-ui";
 import { Button } from "../../components/ui/button";
@@ -211,9 +211,12 @@ function InvitationManagement() {
   const revoke = useMutation(api.households.revokeInvite);
   const [email, setEmail] = useState("");
   const [invitation, setInvitation] = useState<{
-    email: string;
+    id: Id<"householdInvites">;
     link: string;
   } | null>(null);
+  const isPendingInvite = pending?.some(
+    (invite) => invite.id === invitation?.id && invite.expiresAt > now,
+  );
   const operation = useManagementOperation();
 
   return (
@@ -231,7 +234,7 @@ function InvitationManagement() {
           void operation.run(async () => {
             const result = await create({ email });
             setInvitation({
-              email: email.trim().toLowerCase(),
+              id: result.inviteId,
               link: `${window.location.origin}/join#invite=${result.token}`,
             });
           }, "Invitation link created. Share it with the recipient.");
@@ -252,7 +255,7 @@ function InvitationManagement() {
           Create invitation link
         </Button>
       </form>
-      {invitation && (
+      {invitation && isPendingInvite && (
         <div className="mt-4 space-y-2">
           <label className="block text-sm">
             Invitation link
@@ -309,7 +312,7 @@ function InvitationManagement() {
                   void operation.run(async () => {
                     await revoke({ inviteId: invite.id });
                     setInvitation((shown) =>
-                      shown?.email === invite.email ? null : shown,
+                      shown?.id === invite.id ? null : shown,
                     );
                   }, "Invitation revoked.")
                 }

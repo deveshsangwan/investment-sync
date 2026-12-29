@@ -25,6 +25,63 @@ describe("capacity evidence", () => {
     assert.equal(result.twiceLargest.rowKindCounts[0].count, 220);
   });
 
+  it("rejects missing or invalid normalized dimensions and incomplete grouped counts", () => {
+    for (const field of [
+      "normalizedRows",
+      "normalizedSerializedBytes",
+      "distinctAccounts",
+      "distinctInstruments",
+      "projectedReadModelWritesLowerBound",
+      "projectedFactWritesLowerBound",
+    ]) {
+      for (const invalid of [undefined, -1, 0.5, NaN]) {
+        const fixture = evidenceFixture();
+        fixture.postgres.largestBatch[field] = invalid;
+        assert.equal(evaluateCapacityEvidence(fixture).candidate, null, field);
+      }
+    }
+    const fixture = evidenceFixture();
+    fixture.postgres.largestBatch.rowKindCounts[0].count--;
+    assert.equal(evaluateCapacityEvidence(fixture).evidenceReady, false);
+  });
+
+  it("never clips the required transport headroom or ignores an unmeasured parsed file", () => {
+    const fixture = evidenceFixture();
+    fixture.storage.files[0].downloadedBytes = 3_400_000;
+    const result = evaluateCapacityEvidence(fixture);
+    assert.equal(result.candidate, null);
+    assert.deepEqual(result.compatibilityErrors, [
+      "insufficient_transport_headroom",
+    ]);
+    fixture.storage.files[0].downloadedBytes = Math.floor(
+      (4 * 1024 * 1024) / 1.5,
+    );
+    assert.equal(
+      evaluateCapacityEvidence(fixture).candidate.compressedBytes,
+      4 * 1024 * 1024,
+    );
+    fixture.storage.files.push({
+      ...fixture.storage.files[0],
+      downloadedBytes: undefined,
+    });
+    assert.equal(evaluateCapacityEvidence(fixture).evidenceReady, false);
+  });
+
+  it("reports matching measured bytes and never infers expiry from missing correlation", () => {
+    const fixture = evidenceFixture();
+    const render = () =>
+      renderNote(
+        fixture.runId,
+        fixture.postgres,
+        fixture.storage,
+        evaluateCapacityEvidence(fixture),
+      );
+    assert.match(render(), /measured 1000 compressed bytes/);
+    fixture.storage.files[0].batchFingerprint = "different";
+    assert.match(render(), /No matching compressed measurement/);
+    assert.doesNotMatch(render(), /past retention/);
+  });
+
   it("fails closed on a row mismatch until a sanitized disposition exists", () => {
     const fixture = evidenceFixture();
     fixture.postgres.integrity[0].groups = 1;
@@ -169,9 +226,36 @@ describe("runtime safeguards", () => {
     }
   });
 
+  it("rejects plaintext storage and unverified database transport before connecting", () => {
+    for (const option of [
+      "",
+      "?sslmode=disable",
+      "?sslmode=require",
+      "?sslmode=verify-full&sslmode=prefer",
+      "?sslmode=verify-full&ssl=false",
+    ]) {
+      const result = runNode(
+        `const r=require(${JSON.stringify(runtimePath)}); r.assertProductionDatabaseUrl('postgresql://user:pass@db.example.invalid/db${option}');`,
+      );
+      assert.equal(result.status, 1);
+      assert.match(result.stderr, /verify-full/);
+    }
+    const result = runNode(
+      `const r=require(${JSON.stringify(runtimePath)}); r.assertProductionStorageUrl("http://example.invalid");`,
+    );
+    assert.equal(result.status, 1);
+    assert.match(result.stderr, /HTTPS/);
+  });
+  it("includes only allowlisted error codes in diagnostics", () => {
+    const { safeErrorCode } = require("./runtime.cjs");
+    assert.equal(safeErrorCode({ code: "42501" }), " (42501)");
+    assert.equal(safeErrorCode({ code: "credential=secret" }), "");
+    assert.equal(safeErrorCode(new Error("secret")), "");
+  });
+
   it("accepts non-local inventory URLs without connecting", () => {
     const result = runNode(
-      `const r=require(${JSON.stringify(runtimePath)}); r.assertProductionDatabaseUrl('postgresql://user:pass@db.example.invalid/db'); r.assertProductionStorageUrl('https://storage.example.invalid');`,
+      `const r=require(${JSON.stringify(runtimePath)}); r.assertProductionDatabaseUrl('postgresql://user:pass@db.example.invalid/db?sslmode=verify-full'); r.assertProductionStorageUrl('https://storage.example.invalid');`,
     );
 
     assert.equal(result.status, 0, result.stderr);

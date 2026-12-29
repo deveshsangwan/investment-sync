@@ -373,16 +373,18 @@ function parseContributionEvents(
       }
       return [];
     }
-    const employeeAmount = numberOrBlankZeroWithWarning(
-      row[employeeIndex],
-      `contribution/redemption row ${index + 1} employee amount`,
-      warnings,
-    );
-    const employerAmount = numberOrBlankZeroWithWarning(
-      row[employerIndex],
-      `contribution/redemption row ${index + 1} employer amount`,
-      warnings,
-    );
+    const employeeAmount =
+      parseOptionalNumber(
+        row[employeeIndex],
+        `contribution/redemption row ${index + 1} employee amount`,
+        warnings,
+      ) ?? 0;
+    const employerAmount =
+      parseOptionalNumber(
+        row[employerIndex],
+        `contribution/redemption row ${index + 1} employer amount`,
+        warnings,
+      ) ?? 0;
     const type = contributionEventType(
       particularsIndex === undefined ? undefined : row[particularsIndex],
       employeeAmount,
@@ -579,16 +581,6 @@ function numberOrBlankZero(value: string | undefined, label: string): number {
   const text = toStringValue(value).trim();
   if (!text || text === "-") return 0;
   return requireNumber(value, label);
-}
-
-function numberOrBlankZeroWithWarning(
-  value: string | undefined,
-  label: string,
-  warnings: string[],
-): number {
-  const text = toStringValue(value).trim();
-  if (!text || text === "-") return 0;
-  return parseOptionalNumber(value, label, warnings) ?? 0;
 }
 
 function parseOptionalNumber(

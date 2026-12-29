@@ -7,7 +7,6 @@ import { Skeleton } from "@/components/ui/skeleton";
 export type LoadingPage =
   | "overview"
   | "holdings"
-  | "holding"
   | "asset"
   | "imports"
   | "accounts"
@@ -15,10 +14,7 @@ export type LoadingPage =
 
 export function PageLoading({ page }: { page: LoadingPage }) {
   const isPortfolio =
-    page === "overview" ||
-    page === "holdings" ||
-    page === "holding" ||
-    page === "asset";
+    page === "overview" || page === "holdings" || page === "asset";
 
   return (
     <PageShell>

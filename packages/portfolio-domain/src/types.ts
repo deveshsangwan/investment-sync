@@ -129,7 +129,6 @@ export interface PositionProjection {
   holding: HoldingFact;
   history: HoldingFact[];
   transactions: TransactionFact[];
-  // The legacy asset-class XIRR uses all accounts for the instrument.
   instrumentHistory: HoldingFact[];
   instrumentTransactions: TransactionFact[];
 }

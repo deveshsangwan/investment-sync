@@ -96,9 +96,6 @@ describe("duplicate source content", () => {
       batches.map((batchId) => owner.mutation(api.imports.commit, { batchId })),
     );
     expect(
-      results.filter((result) => result.status === "fulfilled"),
-    ).toHaveLength(1);
-    expect(
       results.filter((result) => result.status === "rejected"),
     ).toMatchObject([{ reason: { data: { code: "PUBLISHING_CONFLICT" } } }]);
 
@@ -144,12 +141,12 @@ describe("duplicate source content", () => {
       expect(await ctx.db.query("sourceFiles").collect()).toHaveLength(2);
       expect(await ctx.db.query("importRowChunks").collect()).toHaveLength(2);
       const facts = await ctx.db.query("holdingSnapshots").collect();
-      expect(facts).toHaveLength(1);
       expect(facts.map((fact) => decodeFact(fact.factJson))).toMatchObject([
         {
           row: parsed.rows[0],
           provenance: {
             batchId: winner,
+            sequence: 1,
             parserVersion: parsed.parserVersion,
           },
         },

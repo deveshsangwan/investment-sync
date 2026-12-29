@@ -34,6 +34,13 @@ import {
 } from "./model/migrationFactAudit";
 import { auditPackedNormalizedRows } from "./model/migrationRowAudit";
 
+function normalizedSourceRow(payload: unknown) {
+  const exact = exactNormalizedImportRowSchema.safeParse(payload);
+  return exact.success
+    ? exact.data
+    : adaptLegacyRow(normalizedImportRowSchema.parse(payload));
+}
+
 export const recordsPage = internalQuery({
   args: { runKey: v.string(), paginationOpts: paginationOptsValidator },
   returns: v.object({
@@ -220,14 +227,7 @@ export const sourceNormalizedRowsPage = internalQuery({
         source.id !== record.legacyId
       )
         throw new Error("Normalized source row identity or order changed");
-      const exact = exactNormalizedImportRowSchema.safeParse(
-        source.normalized_payload,
-      );
-      const row = exact.success
-        ? exact.data
-        : adaptLegacyRow(
-            normalizedImportRowSchema.parse(source.normalized_payload),
-          );
+      const row = normalizedSourceRow(source.normalized_payload);
 
       return { rowNumber: source.row_number, row };
     });
@@ -628,14 +628,7 @@ async function auditRecord(
     }
     case "import_rows": {
       const row = importRowSchema.parse(source);
-      const parsed = exactNormalizedImportRowSchema.safeParse(
-        row.normalized_payload,
-      );
-      const normalized = parsed.success
-        ? parsed.data
-        : adaptLegacyRow(
-            normalizedImportRowSchema.parse(row.normalized_payload),
-          );
+      const normalized = normalizedSourceRow(row.normalized_payload);
       assertEqual(parseJson(record.normalizedRowJson ?? "null"), normalized);
       assertEqual(
         [record.batchLegacyId, record.rowNumber],

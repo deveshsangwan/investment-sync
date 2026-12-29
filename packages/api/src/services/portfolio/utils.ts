@@ -4,6 +4,8 @@ import { getUsdInrRate } from "../currency-rates";
 import { isAggregateHolding } from "./aggregates";
 import type { Currency, CurrentHoldingRow } from "./types";
 
+export { sum, roundMoney, roundPercent } from "@investment-sync/analytics";
+
 export type SnapshotAmountRow = {
   accountId: string;
   accountName?: string;
@@ -19,11 +21,8 @@ export type SnapshotAmountRow = {
   sourcePayload?: Record<string, unknown>;
 };
 
-export function parseDate(
-  value: string | Date | null | undefined,
-): Date | undefined {
+export function parseDate(value: string | null | undefined): Date | undefined {
   if (!value) return undefined;
-  if (value instanceof Date) return value;
   const parsed = new Date(value);
   return Number.isNaN(parsed.getTime()) ? undefined : parsed;
 }
@@ -133,21 +132,6 @@ export function aggregateSnapshotTotalsByDate<T extends SnapshotAmountRow>(
   return totalsByDate;
 }
 
-export function sum(values: number[]): number {
-  return values.reduce(
-    (total, value) => total + (Number.isFinite(value) ? value : 0),
-    0,
-  );
-}
-
-export function roundMoney(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
-export function roundPercent(value: number): number {
-  return Math.round(value * 100) / 100;
-}
-
 export function sourceXirrFromPayload(payload?: Record<string, unknown>) {
   const value = payload?.xirr;
   return typeof value === "number" && Number.isFinite(value)
@@ -162,14 +146,15 @@ export function npsDetailsFromPayload(
   return parsed.success ? parsed.data : null;
 }
 
-export type HoldingPositionIdentity = {
-  accountId: string;
-  accountName?: string;
-  provider?: string;
-  instrumentId: string;
-  currency: Currency;
-  sourceSheet?: string | null;
-};
+export type HoldingPositionIdentity = Pick<
+  SnapshotAmountRow,
+  | "accountId"
+  | "accountName"
+  | "provider"
+  | "instrumentId"
+  | "currency"
+  | "sourceSheet"
+>;
 
 export function holdingPositionKey(value: HoldingPositionIdentity) {
   return [
@@ -195,18 +180,20 @@ export function holdingCashFlowKey(value: {
   return `${value.accountId}|${value.instrumentId ?? ""}`;
 }
 
+type AggregateGroup = Pick<
+  SnapshotAmountRow,
+  | "accountId"
+  | "accountName"
+  | "provider"
+  | "assetClass"
+  | "currency"
+  | "sourceSheet"
+  | "snapshotDate"
+>;
+
 export function filterAggregateRowsBySnapshotGroup<
-  T extends {
-    accountId: string;
-    accountName?: string;
-    provider?: string;
-    assetClass?: string;
-    currency: Currency;
-    sourceSheet?: string | null;
-    snapshotDate: string;
-    instrumentName: string;
-    sourcePayload?: Record<string, unknown>;
-  },
+  T extends AggregateGroup &
+    Pick<SnapshotAmountRow, "instrumentName" | "sourcePayload">,
 >(rows: T[]): T[] {
   const detailedGroups = new Set(
     rows
@@ -225,15 +212,7 @@ function normalizeKeyPart(value: string | null | undefined) {
   return value?.trim().toLowerCase() ?? "";
 }
 
-function aggregateSnapshotGroupKey(value: {
-  accountId: string;
-  accountName?: string;
-  provider?: string;
-  assetClass?: string;
-  currency: Currency;
-  sourceSheet?: string | null;
-  snapshotDate: string;
-}) {
+function aggregateSnapshotGroupKey(value: AggregateGroup) {
   return [
     value.accountId,
     normalizeKeyPart(value.provider),

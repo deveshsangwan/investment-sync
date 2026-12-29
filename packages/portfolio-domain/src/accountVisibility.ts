@@ -1,3 +1,4 @@
+import type { AssetClass } from "@investment-sync/importers";
 import { accountKey } from "./identity";
 import {
   eligibleSnapshots,
@@ -38,19 +39,18 @@ export function visibleAccountProjection(
   const declarations = projection.sourceSnapshots ?? [];
   const visibleDeclarations = declarations.filter(isVisible);
   const eligible = eligibleSnapshots([...history.values()]);
-  const timeline = (holdings: typeof eligible, assetClass?: string) => {
+  const timeline = (assetClass: AssetClass) => {
+    const holdings = eligible.filter(
+      (fact) => fact.row.assetClass === assetClass,
+    );
     const sourceSnapshots = declarations.filter(
-      (fact) => !assetClass || fact.row.assetClass === assetClass,
+      (fact) => fact.row.assetClass === assetClass,
     );
     return timelineWithManualPolicies(
       holdings,
-      snapshotTimeline(
-        holdings.filter(isVisible),
-        sourceSnapshots.filter(isVisible),
-      ),
-      false,
-      archivedAccountKeys,
+      snapshotTimeline(holdings.filter(isVisible)),
       sourceSnapshots,
+      archivedAccountKeys,
     );
   };
 
@@ -75,10 +75,7 @@ export function visibleAccountProjection(
           )
           .map((position) => position.holding.row),
       ),
-      timeline: timeline(
-        eligible.filter((fact) => fact.row.assetClass === asset.assetClass),
-        asset.assetClass,
-      ),
+      timeline: timeline(asset.assetClass),
     })),
     timeline: holdingsTimeline(eligible, declarations, [], archivedAccountKeys),
     // Reported portfolio totals have no account attribution and cannot be

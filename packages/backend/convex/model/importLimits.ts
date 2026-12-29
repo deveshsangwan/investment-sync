@@ -1,5 +1,6 @@
 import { publicImportLimits } from "../../src/import-limits";
 import { exactNormalizedImportRowSchema } from "@investment-sync/importers/exact-types";
+import { accountKey } from "@investment-sync/portfolio-domain";
 import { sha256 } from "@noble/hashes/sha256";
 import { bytesToHex } from "@noble/hashes/utils";
 import { Base64, ConvexError } from "convex/values";
@@ -30,13 +31,8 @@ export function storageChecksumToHex(value: string) {
       code: "VALIDATION",
       message: "Invalid storage SHA-256 checksum",
     });
-  const bytes = Base64.toByteArray(value);
-  if (bytes.length !== 32)
-    throw new ConvexError({
-      code: "VALIDATION",
-      message: "Invalid storage SHA-256 checksum",
-    });
-  return bytesToHex(bytes);
+
+  return bytesToHex(Base64.toByteArray(value));
 }
 
 export function parseRows(json: string) {
@@ -49,12 +45,7 @@ export function validateIdentityCapacity(rows: ReturnType<typeof parseRows>) {
   const instruments = new Set<string>();
   for (const row of rows) {
     if (row.kind === "valuation") continue;
-    accounts.add(
-      JSON.stringify([
-        row.provider.trim().toLowerCase(),
-        row.accountName.trim().toLowerCase(),
-      ]),
-    );
+    accounts.add(accountKey(row));
     if (row.kind === "source_snapshot") continue;
 
     instruments.add(

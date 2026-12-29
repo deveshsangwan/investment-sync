@@ -59,6 +59,23 @@ function digest(value) {
   return sha256(canonicalJson(value));
 }
 
+function validateFixtureFiles(files, metadata) {
+  if (
+    !Array.isArray(files) ||
+    metadata?.filesDigest !== digest(files) ||
+    files.some(
+      (file) =>
+        typeof file?.storagePath !== "string" ||
+        !file.storagePath ||
+        typeof file.artifact !== "string" ||
+        !/^[0-9a-f]{64}\.bin$/.test(file.artifact),
+    ) ||
+    new Set(files.map((file) => file.storagePath)).size !== files.length
+  )
+    throw new Error("Generated source-file manifest is invalid");
+  return files;
+}
+
 function requireRunId(value) {
   if (
     typeof value !== "string" ||
@@ -386,6 +403,7 @@ module.exports = {
   sha256,
   digest,
   requireRunId,
+  validateFixtureFiles,
   protectedPath,
   writeArtifact,
   writeFileBytes,

@@ -8,6 +8,7 @@ import {
   buildPortfolioPublication,
   previewHoldingChanges,
   valuePortfolioPublication,
+  visibleAccountProjection,
   type PortfolioFact,
 } from "./index";
 
@@ -313,6 +314,55 @@ describe("complete source snapshot declarations", () => {
     ).toEqual(["2025-01-01", "2025-02-01"]);
     expect(empty.projection.timeline[0]?.totals[0]?.currentValue).toBe("120");
     expect(empty.projection.timeline[1]?.totals[0]?.currentValue).toBe("0");
+    expect(empty.projection.assetClasses[0]?.timeline).toMatchObject([
+      { snapshotDate: "2025-01-01", displayAmounts: [["USD", 100, 120]] },
+      {
+        snapshotDate: "2025-02-01",
+        totals: [{ currency: "USD", currentValue: "0" }],
+      },
+    ]);
+  });
+
+  it("applies hidden complete reports to overlapping sources on the next visible date", () => {
+    const empty = report("2025-02-01", { holdings: [] });
+    const hiddenKey = empty.projection.sourceSnapshots?.[0]?.accountKey;
+    const holding = report("2025-01-01").projection.positions[0]?.holding.row;
+    if (!hiddenKey || !holding) throw new Error("Missing source fixture");
+
+    const { projection } = buildPortfolioPublication({
+      existingFacts: empty.facts,
+      batch: {
+        id: "portfolio",
+        parserVersion: "test",
+        sequence: 2,
+        fallbackDate: "2025-01-01",
+        rows: [
+          {
+            ...holding,
+            sourceType: "investment_portfolio_xlsx",
+            provider: "Manual Workbook",
+            metadata: { sourceSheet: "US stocks" },
+          },
+          { ...holding, sourceDate: "2025-03-01", provider: "Independent" },
+        ],
+      },
+    });
+    const visible = visibleAccountProjection(projection, new Set([hiddenKey]));
+
+    for (const timeline of [
+      visible.timeline,
+      visible.assetClasses[0]?.timeline,
+    ]) {
+      expect(
+        timeline?.map((point) => [
+          point.snapshotDate,
+          point.totals[0]?.currentValue,
+        ]),
+      ).toEqual([
+        ["2025-01-01", "120"],
+        ["2025-03-01", "120"],
+      ]);
+    }
   });
 
   it.each([

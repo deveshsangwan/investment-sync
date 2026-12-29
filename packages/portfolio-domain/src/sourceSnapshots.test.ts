@@ -99,7 +99,6 @@ function manualPolicy(sourceDate: string, currentValue = "20") {
 function referenceTimeline(
   holdings: HoldingFact[],
   baseline: NativeTimelinePoint[],
-  hasExplicitValuations = false,
   archivedAccountKeys: ReadonlySet<string> = new Set(),
 ) {
   const firstManualDate = holdings
@@ -113,7 +112,9 @@ function referenceTimeline(
 
   const dates = [
     ...new Set([
-      ...holdings.map((fact) => fact.snapshotDate),
+      ...holdings
+        .filter((fact) => !archivedAccountKeys.has(fact.accountKey))
+        .map((fact) => fact.snapshotDate),
       ...baseline.map((point) => point.snapshotDate),
     ]),
   ]
@@ -126,19 +127,11 @@ function referenceTimeline(
       const current = selectPositions(
         holdings.filter((fact) => fact.snapshotDate <= snapshotDate),
       ).current.filter((fact) => !archivedAccountKeys.has(fact.accountKey));
-      const reportedTotals =
-        baseline.filter((point) => point.snapshotDate <= snapshotDate).at(-1)
-          ?.totals ?? [];
-      const rows = hasExplicitValuations
-        ? [
-            ...reportedTotals,
-            ...current
-              .filter((fact) => fact.row.policyId)
-              .map((fact) => fact.row),
-          ]
-        : current.map((fact) => fact.row);
 
-      return { snapshotDate, totals: nativeTotals(rows) };
+      return {
+        snapshotDate,
+        totals: nativeTotals(current.map((fact) => fact.row)),
+      };
     }),
   ];
 }
@@ -390,54 +383,6 @@ describe("manual policy timelines", () => {
     ).toEqual(referenceTimeline([...holdings].reverse(), baseline));
   });
 
-  it("carries explicit reported valuations while adding exact manual values only after their dates", () => {
-    const baseline: NativeTimelinePoint[] = [
-      {
-        snapshotDate: "2025-01-01",
-        totals: nativeTotals([
-          { currency: "INR", investedAmount: "1000", currentValue: "1100" },
-          { currency: "USD", investedAmount: "10", currentValue: "11" },
-        ]),
-      },
-      {
-        snapshotDate: "2025-01-03",
-        totals: nativeTotals([
-          { currency: "INR", investedAmount: "1000", currentValue: "1200" },
-          { currency: "USD", investedAmount: "10", currentValue: "12" },
-        ]),
-      },
-      {
-        snapshotDate: "2025-01-06",
-        totals: nativeTotals([
-          { currency: "INR", investedAmount: "1000", currentValue: "1300" },
-          { currency: "USD", investedAmount: "10", currentValue: "13" },
-        ]),
-      },
-    ];
-    const holdings = [
-      holding({ currentValue: "999" }),
-      manualPolicy("2025-01-02", "0.1234"),
-      manualPolicy("2025-01-04", "0.5678"),
-      holding({ sourceDate: "2025-01-05", currentValue: "888" }),
-    ];
-    const timeline = timelineWithManualPolicies(holdings, baseline, true);
-
-    expect(
-      timeline.map(
-        (point) =>
-          point.totals.find((total) => total.currency === "INR")?.currentValue,
-      ),
-    ).toEqual([
-      "1100",
-      "1100.1234",
-      "1200.1234",
-      "1200.5678",
-      "1200.5678",
-      "1300.5678",
-    ]);
-    expect(timeline).toEqual(referenceTimeline(holdings, baseline, true));
-  });
-
   it("carries the same instrument in separate accounts and applies complete omissions only to their account", () => {
     const holdings = [
       holding({ accountName: "Broker A", currentValue: "125.1234" }),
@@ -569,44 +514,10 @@ describe("manual policy timelines", () => {
       ],
     ]);
 
-    const reported: NativeTimelinePoint[] = [
-      {
-        snapshotDate: "2024-12-31",
-        totals: nativeTotals([
-          { currency: "INR", investedAmount: "1000", currentValue: "1100" },
-        ]),
-      },
-    ];
-    const explicitTimeline = timelineWithManualPolicies(
-      holdings,
-      reported,
-      true,
-    );
-
-    expect(explicitTimeline.at(-1)?.totals).toEqual([
-      {
-        currency: "INR",
-        investedAmount: "1000",
-        currentValue: "1100",
-        pnlAmount: "100",
-      },
-      {
-        currency: "USD",
-        investedAmount: "10.1",
-        currentValue: "12.5",
-        pnlAmount: "2.4",
-      },
-    ]);
     for (const ordered of [holdings, [...holdings].reverse()]) {
       expect(timelineWithManualPolicies(ordered, baseline)).toEqual(timeline);
       expect(timelineWithManualPolicies(ordered, baseline)).toEqual(
         referenceTimeline(ordered, baseline),
-      );
-      expect(timelineWithManualPolicies(ordered, reported, true)).toEqual(
-        explicitTimeline,
-      );
-      expect(timelineWithManualPolicies(ordered, reported, true)).toEqual(
-        referenceTimeline(ordered, reported, true),
       );
     }
   });
@@ -650,7 +561,7 @@ describe("manual policy timelines", () => {
     expect(investedAmountReads).toBeLessThanOrEqual(stocks.length * 2);
   });
 
-  it("retains zero totals and exact cancellation through source fallback and reported currency removal", () => {
+  it("retains zero totals and exact cancellation through source fallback", () => {
     const complete = { ...partialSource, completeness: "complete" as const };
     const holdings = [
       holding({
@@ -761,33 +672,6 @@ describe("manual policy timelines", () => {
       "USD",
     ]);
     expect(timeline[5]?.totals[0]?.currentValue).toBe("120.0001");
-
-    const reported: NativeTimelinePoint[] = [
-      {
-        snapshotDate: "2024-12-31",
-        totals: nativeTotals([
-          {
-            currency: "ETH",
-            investedAmount: "0.00000001",
-            currentValue: "0.00000002",
-            pnlAmount: "0.00000001",
-          },
-        ]),
-      },
-      { snapshotDate: "2025-01-04", totals: [] },
-    ];
-    const explicitTimeline = timelineWithManualPolicies(
-      holdings,
-      reported,
-      true,
-    );
-
-    expect(explicitTimeline).toEqual(
-      referenceTimeline(holdings, reported, true),
-    );
-    expect(
-      explicitTimeline.at(-1)?.totals.map((total) => total.currency),
-    ).toEqual(["INR"]);
   });
 
   it("matches full-history selection for mixed complete and partial histories in different input orders", () => {
@@ -830,9 +714,6 @@ describe("manual policy timelines", () => {
 
       expect(timelineWithManualPolicies(holdings, baseline)).toEqual(
         referenceTimeline(holdings, baseline),
-      );
-      expect(timelineWithManualPolicies(holdings, baseline, true)).toEqual(
-        referenceTimeline(holdings, baseline, true),
       );
     }
   });
@@ -895,17 +776,15 @@ it("keeps incremental exact totals equal to select-then-hide reference across ac
       const result = timelineWithManualPolicies(
         ordered,
         baseline,
-        false,
+        [],
         archived,
       );
-      expect(result).toEqual(
-        referenceTimeline(ordered, baseline, false, archived),
-      );
+      expect(result).toEqual(referenceTimeline(ordered, baseline, archived));
     }
   }
 });
 
-it("applies only the P&L difference when an imported policy omits P&L", () => {
+it("replaces an imported policy without double counting when its original P&L is absent", () => {
   const original = holding({ assetClass: "ulip", pnlAmount: undefined });
   const update = holding({
     assetClass: "ulip",
@@ -918,7 +797,6 @@ it("applies only the P&L difference when an imported policy omits P&L", () => {
   const timeline = timelineWithManualPolicies(
     [original, update],
     [{ snapshotDate: "2025-01-01", totals: nativeTotals([original.row]) }],
-    true,
   );
   expect(timeline.at(-1)?.totals).toMatchObject([
     { investedAmount: "100", currentValue: "130", pnlAmount: "30" },

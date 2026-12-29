@@ -12,6 +12,7 @@ import {
   contextFor,
   createBatch,
   createFixture,
+  type ImportFixture,
   createHousehold,
   dbWith,
   fakeSupabase,
@@ -40,13 +41,14 @@ describeDb("import lifecycle integration", () => {
       const fixture = await createFixture(db);
       const supabase = fakeSupabase();
       const ctx = contextFor(db, fixture, supabase.client);
+      const content = Buffer.from(tickertapeCsv(2));
       const before = Date.now();
 
       const result = await runImportEffect(
         uploadAndProcessImport(ctx, fixture.membership, {
           fileName: "my holdings (final)!.csv",
           mimeType: "text/csv",
-          content: Buffer.from(tickertapeCsv(2)),
+          content,
         }),
       );
 
@@ -66,6 +68,7 @@ describeDb("import lifecycle integration", () => {
       const [batch] = await db
         .select({
           status: importBatches.status,
+          fileHash: importBatches.fileHash,
           storagePath: importBatches.storagePath,
           parserVersion: importBatches.parserVersion,
           rowCount: importBatches.rowCount,
@@ -76,6 +79,7 @@ describeDb("import lifecycle integration", () => {
         .where(eq(importBatches.id, result.importBatchId));
       expect(batch).toMatchObject({
         status: "parsed",
+        fileHash: createHash("sha256").update(content).digest("hex"),
         storagePath,
         parserVersion: TICKERTAPE_PARSER_VERSION,
         rowCount: 2,
@@ -93,29 +97,6 @@ describeDb("import lifecycle integration", () => {
         .from(importRows)
         .where(eq(importRows.importBatchId, result.importBatchId));
       expect(rows.map((row) => row.rowNumber).sort()).toEqual([1, 2]);
-    });
-
-    it("records the file hash so a later duplicate can be detected", async () => {
-      const fixture = await createFixture(db);
-      const supabase = fakeSupabase();
-      const ctx = contextFor(db, fixture, supabase.client);
-      const content = Buffer.from(tickertapeCsv(1));
-
-      const result = await runImportEffect(
-        uploadAndProcessImport(ctx, fixture.membership, {
-          fileName: "holdings.csv",
-          mimeType: "text/csv",
-          content,
-        }),
-      );
-
-      const [batch] = await db
-        .select({ fileHash: importBatches.fileHash })
-        .from(importBatches)
-        .where(eq(importBatches.id, result.importBatchId));
-      expect(batch?.fileHash).toBe(
-        createHash("sha256").update(content).digest("hex"),
-      );
     });
   });
 
@@ -136,7 +117,6 @@ describeDb("import lifecycle integration", () => {
         ),
       ).rejects.toThrow("Import files must be CSV or XLSX files");
 
-      // Validation runs before the insert, so a rejected file leaves no trace.
       expect(await countBatches(db)).toBe(batchesBefore);
       expect(supabase.upload).not.toHaveBeenCalled();
     });
@@ -273,27 +253,32 @@ describeDb("import lifecycle integration", () => {
   });
 
   describe("recovery after the Source File is already stored", () => {
+    function uploadHoldings(
+      database: Database,
+      fixture: ImportFixture,
+      supabase: ReturnType<typeof fakeSupabase>,
+    ) {
+      const ctx = contextFor(database, fixture, supabase.client);
+
+      return runImportEffect(
+        uploadAndProcessImport(ctx, fixture.membership, {
+          fileName: "holdings.csv",
+          mimeType: "text/csv",
+          content: Buffer.from(tickertapeCsv(1)),
+        }),
+      );
+    }
+
     it("deletes the stored file and clears the path when persistence fails", async () => {
       const fixture = await createFixture(db, []);
       const supabase = fakeSupabase();
       const failing = dbWith(db, {
         transaction: () => Promise.reject(new Error("rows insert failed")),
       });
-      const ctx = contextFor(db, fixture, supabase.client);
 
-      await expect(
-        runImportEffect(
-          uploadAndProcessImport(
-            { db: failing, supabase: ctx.supabase },
-            fixture.membership,
-            {
-              fileName: "holdings.csv",
-              mimeType: "text/csv",
-              content: Buffer.from(tickertapeCsv(1)),
-            },
-          ),
-        ),
-      ).rejects.toThrow("Import operation failed");
+      await expect(uploadHoldings(failing, fixture, supabase)).rejects.toThrow(
+        "Import operation failed",
+      );
 
       expect(supabase.remove).toHaveBeenCalledOnce();
       const failed = await onlyFailedBatch(db, fixture.membership.householdId);
@@ -311,22 +296,11 @@ describeDb("import lifecycle integration", () => {
       const failing = dbWith(db, {
         transaction: () => Promise.reject(new Error("rows insert failed")),
       });
-      const ctx = contextFor(db, fixture, supabase.client);
       const before = Date.now();
 
-      await expect(
-        runImportEffect(
-          uploadAndProcessImport(
-            { db: failing, supabase: ctx.supabase },
-            fixture.membership,
-            {
-              fileName: "holdings.csv",
-              mimeType: "text/csv",
-              content: Buffer.from(tickertapeCsv(1)),
-            },
-          ),
-        ),
-      ).rejects.toThrow("Import operation failed");
+      await expect(uploadHoldings(failing, fixture, supabase)).rejects.toThrow(
+        "Import operation failed",
+      );
 
       // The path is deliberately kept and expiry pulled back to now, so the
       // cleanup cron retries the delete instead of orphaning the file.
@@ -354,21 +328,10 @@ describeDb("import lifecycle integration", () => {
           );
         },
       });
-      const ctx = contextFor(db, fixture, supabase.client);
 
-      await expect(
-        runImportEffect(
-          uploadAndProcessImport(
-            { db: failing, supabase: ctx.supabase },
-            fixture.membership,
-            {
-              fileName: "holdings.csv",
-              mimeType: "text/csv",
-              content: Buffer.from(tickertapeCsv(1)),
-            },
-          ),
-        ),
-      ).rejects.toThrow("Import operation failed");
+      await expect(uploadHoldings(failing, fixture, supabase)).rejects.toThrow(
+        "Import operation failed",
+      );
 
       // Without the path the cleanup cron cannot find the row -- it filters on
       // a non-null storagePath -- and the uploaded file leaks forever.
@@ -397,21 +360,10 @@ describeDb("import lifecycle integration", () => {
           )(...args);
         },
       });
-      const ctx = contextFor(db, fixture, supabase.client);
 
-      await expect(
-        runImportEffect(
-          uploadAndProcessImport(
-            { db: racing, supabase: ctx.supabase },
-            fixture.membership,
-            {
-              fileName: "holdings.csv",
-              mimeType: "text/csv",
-              content: Buffer.from(tickertapeCsv(1)),
-            },
-          ),
-        ),
-      ).rejects.toThrow("Import Batch changed while it was being parsed");
+      await expect(uploadHoldings(racing, fixture, supabase)).rejects.toThrow(
+        "Import Batch changed while it was being parsed",
+      );
 
       const failed = await onlyFailedBatch(db, fixture.membership.householdId);
       expect(failed?.errors).toEqual([
@@ -464,7 +416,6 @@ describeDb("import lifecycle integration", () => {
         runImportEffect(cleanupExpiredImportFiles(ctx)),
       ).rejects.toThrow("Expired Source Files could not be deleted");
 
-      // No partial state: the row still points at a file that still exists.
       expect(await storagePathOf(db, batchId)).toBe("expired/source.csv");
     });
 

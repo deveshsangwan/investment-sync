@@ -154,7 +154,6 @@ describe("source snapshot migration protocol", () => {
     const facts = await t.run(async (ctx) => ({
       declarations: await ctx.db.query("sourceSnapshots").collect(),
       holdings: await ctx.db.query("holdingSnapshots").collect(),
-      household: await ctx.db.query("households").withIndex("by_owner").first(),
     }));
     expect(facts.declarations).toHaveLength(2);
     expect(
