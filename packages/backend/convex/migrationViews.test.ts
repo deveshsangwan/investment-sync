@@ -362,33 +362,38 @@ it.each([
   },
 );
 
-it("converts each USD position before summing the SQL asset class", async () => {
+async function usdAssetView(
+  rows: { symbol: string; value: string; xirr?: number }[],
+  rate: string,
+) {
   const tables = fixtures();
   tables.portfolio_valuations = [];
   tables.transactions = [];
-  for (const row of [
-    ...tables.instruments,
-    ...tables.accounts,
-    ...tables.holding_snapshots,
-  ])
-    row.currency = "USD";
-  first(tables.holding_snapshots).current_value = "283.93";
-  tables.instruments.push({
-    ...first(tables.instruments),
-    id: uuid(41),
-    symbol: "BETA",
-    name: "Fake Beta",
+  for (const row of tables.accounts) row.currency = "USD";
+
+  const instrument = first(tables.instruments);
+  const holding = first(tables.holding_snapshots);
+  tables.instruments = rows.map(({ symbol }, i) => ({
+    ...instrument,
+    id: uuid(40 + i),
+    name: symbol,
+    symbol,
+    currency: "USD",
     isin: null,
-  });
-  tables.holding_snapshots.push({
-    ...first(tables.holding_snapshots),
-    id: uuid(73),
-    instrument_id: uuid(41),
+  }));
+  tables.holding_snapshots = rows.map(({ value, xirr }, i) => ({
+    ...holding,
+    id: uuid(71 + i),
+    instrument_id: uuid(40 + i),
     import_batch_id: null,
-    current_value: "600.82",
-  });
+    current_value: value,
+    invested_amount: value,
+    currency: "USD",
+    source_payload: xirr === undefined ? {} : { xirr },
+  }));
+
   const t = await migrate(tables);
-  const read = async (timelinePolicy?: "legacySpot") =>
+  return async (timelinePolicy?: "legacySpot") =>
     parseJson(
       await t.query(internal.migrationViews.portfolioView, {
         runKey,
@@ -399,14 +404,38 @@ it("converts each USD position before summing the SQL asset class", async () => 
         quote: {
           status: "fresh",
           provider: "frankfurter",
-          rate: "87.9",
+          rate,
           fetchedAt: evaluationTime,
         },
       }),
     );
+}
+
+it("converts each USD position before summing the SQL asset class", async () => {
+  const read = await usdAssetView(
+    [
+      { symbol: "ALPHA", value: "283.93" },
+      { symbol: "BETA", value: "600.82" },
+    ],
+    "87.9",
+  );
   expect(await read("legacySpot")).toHaveProperty(
     "summary.currentValue",
     77769.53,
   );
   expect(await read()).toHaveProperty("summary.currentValue", 77769.52);
+});
+
+it("weights reported asset returns in SQL display order at the rounding boundary", async () => {
+  const read = await usdAssetView(
+    [
+      { symbol: "ALPHA", value: "10.45", xirr: 10 },
+      { symbol: "BETA", value: "150.58", xirr: 12 },
+      { symbol: "GAMMA", value: "40.97", xirr: 15 },
+    ],
+    "82.25",
+  );
+  const summary = { xirr: 12.51, xirrDataQuality: "source_provided" };
+  expect(await read("legacySpot")).toMatchObject({ summary });
+  expect(await read()).toMatchObject({ summary });
 });
