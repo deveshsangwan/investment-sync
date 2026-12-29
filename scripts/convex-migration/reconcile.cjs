@@ -20,6 +20,10 @@ const targetTables = [
   "users",
   "households",
   "householdMembers",
+  "householdInvites",
+  "householdAuditEvents",
+  "manualPolicies",
+  "historicalCurrencyRates",
   "accounts",
   "instruments",
   "importBatches",
@@ -115,7 +119,8 @@ function compare(expected, actual, path, findings) {
     if (
       !Number.isFinite(expected) ||
       !Number.isFinite(actual) ||
-      Math.abs(expected - actual) > 1e-8
+      Math.abs(expected - actual) >
+        (/^(?:views|performance)\./.test(path) ? 1e-8 : 0)
     )
       findings.push({ path, reason: "numeric_difference", expected, actual });
     return;
@@ -280,6 +285,7 @@ async function reconcileSnapshot(
       runKey,
       legacyHouseholdId: source.householdId,
       quote: frozenQuote(snapshot),
+      timelinePolicy: "legacySpot",
     };
     const read = async (args) => {
       const response = await connection.invoke("migrationViews:portfolioView", {
@@ -442,6 +448,7 @@ if (require.main === module)
   });
 module.exports = {
   targetTables,
+  frozenQuote,
   semantic,
   compare,
   exportTarget,

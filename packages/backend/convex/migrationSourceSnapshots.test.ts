@@ -14,6 +14,7 @@ import { modules } from "./test.setup";
 import {
   beginArguments,
   creationTime,
+  evaluationTime,
   first,
   fixtures,
   migrate,
@@ -22,7 +23,7 @@ import {
   uuid,
 } from "../test/migrationFixtures";
 
-function sourceTables() {
+function sourceTables(currency: "INR" | "USD" = "INR") {
   const tables = fixtures();
   const batch = first(tables.import_batches);
   batch.source_sequence = Date.parse(creationTime) + 10;
@@ -33,7 +34,7 @@ function sourceTables() {
     accountName: "Fake stocks",
     provider: "Fake broker",
     assetClass: "indian_stock",
-    currency: "INR",
+    currency,
     sourceGroup: "",
     completeness: "complete",
     metadata: {},
@@ -138,6 +139,110 @@ afterEach(() => {
 });
 
 describe("source snapshot migration protocol", () => {
+  it.each([
+    { amounts: ["100", "200.02"], frozen: 24676.65, live: 24676.65 },
+    { amounts: ["10.01", "333.37"], frozen: 28243, live: 28243.01 },
+    { amounts: [], frozen: 0, live: 0 },
+  ] as const)(
+    "converts declared USD positions $amounts in SQL order without changing live totals",
+    async ({ amounts, frozen, live }) => {
+      const hasHoldings = amounts.length > 0;
+      const tables = sourceTables("USD");
+      tables.transactions = [];
+      tables.portfolio_valuations = [];
+      for (const row of [
+        ...tables.accounts,
+        ...tables.instruments,
+        ...tables.holding_snapshots,
+      ])
+        row.currency = "USD";
+      if (!hasHoldings) tables.holding_snapshots = [];
+      else
+        for (const row of tables.holding_snapshots)
+          row.current_value = row.id === uuid(73) ? amounts[1] : amounts[0];
+
+      const t = await migrate(tables);
+      const read = async (
+        withRate: boolean,
+        view: "overview" | "assetClassDetail" = "overview",
+        policy: "legacySpot" | "live" = "legacySpot",
+      ) =>
+        parseJson(
+          await t.query(internal.migrationViews.portfolioView, {
+            runKey,
+            legacyHouseholdId: uuid(11),
+            view,
+            assetClass: "indian_stock",
+            timelinePolicy: policy === "live" ? undefined : policy,
+            quote: withRate
+              ? {
+                  status: "fresh",
+                  provider: "frankfurter",
+                  rate: "82.25",
+                  fetchedAt: evaluationTime,
+                }
+              : { status: "unavailable" },
+          }),
+        );
+
+      expect(await read(hasHoldings)).toMatchObject({
+        timeline: [
+          {
+            snapshotDate: "2025-05-01",
+            currentValue: frozen,
+          },
+          { snapshotDate: "2025-05-02", currentValue: 0 },
+        ],
+      });
+      expect(await read(hasHoldings, "assetClassDetail")).toMatchObject({
+        timeline: [
+          {
+            snapshotDate: "2025-05-01T00:00:00.000Z",
+            currentValue: frozen,
+          },
+          { snapshotDate: "2025-05-02T00:00:00.000Z", currentValue: 0 },
+        ],
+      });
+      if (hasHoldings) {
+        expect(await read(true, "assetClassDetail", "live")).toHaveProperty(
+          "timeline.0.currentValue",
+          live,
+        );
+        expect(await read(false)).toEqual({
+          error: "CurrencyRateUnavailableError",
+        });
+      }
+    },
+  );
+
+  it("requires the historical USD quote even when valuations replace pre-declaration observations", async () => {
+    const tables = sourceTables("USD");
+    tables.transactions = [];
+    first(tables.portfolio_valuations).valuation_date = "2025-04-01";
+    for (const row of [
+      ...tables.accounts,
+      ...tables.instruments,
+      ...tables.holding_snapshots,
+    ])
+      row.currency = "USD";
+    for (const row of tables.holding_snapshots) {
+      row.snapshot_date = "2025-04-02";
+      row.import_batch_id = null;
+    }
+    const t = await migrate(tables);
+
+    const result = await t.query(internal.migrationViews.portfolioView, {
+      runKey,
+      legacyHouseholdId: uuid(11),
+      view: "overview",
+      timelinePolicy: "legacySpot",
+      quote: { status: "unavailable" },
+    });
+    expect(parseJson(result)).toEqual({
+      error: "CurrencyRateUnavailableError",
+    });
+  });
+
   it("preserves original declaration identity, reserves its row slot, audits empty exit and advances later observations", async () => {
     const tables = sourceTables();
     const t = await migrate(tables);

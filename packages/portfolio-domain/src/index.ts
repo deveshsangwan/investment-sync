@@ -27,4 +27,8 @@ export {
 } from "./errors";
 export type { PublicError, PublicErrorCode } from "./errors";
 
-export { holdingsTimeline, eligibleSnapshots } from "./sourceSnapshots";
+export {
+  holdingsTimeline,
+  eligibleSnapshots,
+  snapshotTimeline,
+} from "./sourceSnapshots";

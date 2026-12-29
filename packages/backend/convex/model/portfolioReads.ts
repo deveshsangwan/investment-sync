@@ -258,6 +258,7 @@ export async function assetClassProjection(
     .map(decodePositionHeader);
 
   return {
+    history: facts,
     projection: projection({
       summary,
       positions: [...currentProjections, ...exited],
@@ -322,6 +323,7 @@ export async function completeProjection(
     .map((assetClass) => ({ assetClass, totals: [], timeline: [] }));
 
   return {
+    history: facts,
     projection: projection({
       summary,
       positions: decoded
@@ -514,7 +516,7 @@ async function readBounded<T>(
   return rows;
 }
 
-function historyByKind(
+export function historyByKind(
   ctx: QueryCtx,
   versionId: Id<"portfolioVersions">,
   kind: Doc<"portfolioHistoryFacts">["kind"],
