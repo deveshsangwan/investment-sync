@@ -186,6 +186,20 @@ async function createInstruments(sql) {
 
   const instruments = {};
   for (const [symbol, name, assetClass, currency, exchange] of instrumentRows) {
+    const [existing] = await sql`
+      select id from instruments
+      where provider_metadata @> '{"fakeSeed":true}'
+        and symbol = ${symbol} and name = ${name}
+        and asset_class = ${assetClass} and currency = ${currency}
+        and exchange is not distinct from ${exchange}
+      order by created_at, id
+      limit 1
+    `;
+    if (existing) {
+      instruments[symbol] = existing.id;
+      continue;
+    }
+
     const [instrument] = await sql`
       insert into instruments (
         symbol,

@@ -25,7 +25,7 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
         values (${mine.id}, 'Seed', 'Manual', 'other', '{"fakeSeed":true}'),
                (${theirs.id}, 'Shared', 'Manual', 'other', '{}') returning id`;
           const [instrument] =
-            await tx`insert into instruments (name,asset_class,currency) values ('Test','nps','INR') returning id`;
+            await tx`insert into instruments (symbol,name,asset_class,currency) values ('FAKENPS','Fake NPS Tier I','nps','INR') returning id`;
           await tx`insert into holding_snapshots
         (household_id,account_id,instrument_id,snapshot_date,invested_amount,current_value,source_payload)
         values (${mine.id},${fake.id},${instrument.id},'2025-01-01',1,2,'{"fakeSeed":true}'),
@@ -39,13 +39,35 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
             email: "seed@example.test",
             reset: true,
           };
+          let firstAccounts;
+          let firstInstruments;
           for (let attempt = 0; attempt < 2; attempt++) {
             const result = await seed.seedPortfolio(tx, options);
             expect(result).toMatchObject({
               householdId: mine.id,
               valuationCount: 3,
             });
-            expect(result.holdingSnapshotCount).toBeGreaterThan(0);
+            expect(result.holdingSnapshotCount).toBe(12);
+
+            const accounts = await tx`select id from accounts
+              where household_id = ${mine.id} and id <> ${fake.id} order by id`;
+            expect(accounts).toHaveLength(10);
+            firstAccounts ??= accounts;
+            expect(accounts).toEqual(firstAccounts);
+
+            const snapshots =
+              await tx`select instrument_id from holding_snapshots
+              where household_id = ${mine.id} and source_payload @> '{"fakeSeed":true}'
+              order by instrument_id`;
+            expect(snapshots).toHaveLength(12);
+            const instruments = [
+              ...new Set(snapshots.map((row) => row.instrument_id)),
+            ];
+            expect(instruments).toHaveLength(5);
+            expect(instruments).not.toContain(instrument.id);
+            firstInstruments ??= instruments;
+            expect(instruments).toEqual(firstInstruments);
+
             const valuations =
               await tx`select * from portfolio_valuations where household_id = ${mine.id} order by valuation_date`;
             expect(valuations).toHaveLength(4);
