@@ -49,6 +49,16 @@ describe("xirr", () => {
     },
   );
 
+  it("does not report a near-zero maximum as a root without a sign change", () => {
+    expect(
+      xirr([
+        { date: new Date("2025-01-01"), amount: -100000 },
+        { date: new Date("2026-01-01"), amount: 300000 },
+        { date: new Date("2027-01-01"), amount: -225000.01 },
+      ]),
+    ).toBeUndefined();
+  });
+
   it("keeps a genuine zero return when money was invested for a year", () => {
     expect(
       xirr([

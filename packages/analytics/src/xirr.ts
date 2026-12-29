@@ -87,8 +87,8 @@ function bracketedXirr(cashFlows: CashFlow[]): number | undefined {
     const leftValue = xnpv(left, cashFlows);
     const rightValue = xnpv(right, cashFlows);
     if (!Number.isFinite(leftValue) || !Number.isFinite(rightValue)) continue;
-    if (Math.abs(leftValue) < 1e-7) return left;
-    if (Math.abs(rightValue) < 1e-7) return right;
+    if (leftValue === 0) return left;
+    if (rightValue === 0) return right;
     if (Math.sign(leftValue) === Math.sign(rightValue)) continue;
 
     return bisectXirr(cashFlows, left, right);
@@ -110,7 +110,7 @@ function bisectXirr(
     const mid = (left + right) / 2;
     const midValue = xnpv(mid, cashFlows);
     if (!Number.isFinite(midValue)) return undefined;
-    if (Math.abs(midValue) < 1e-7 || Math.abs(right - left) < 1e-7) {
+    if (midValue === 0 || Math.abs(right - left) < 1e-7) {
       return mid;
     }
     if (Math.sign(leftValue) === Math.sign(midValue)) {
