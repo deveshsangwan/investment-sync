@@ -8,6 +8,7 @@ export {
   accountKey,
   instrumentKey,
   policyPositionKey,
+  positionKey,
   canonicalPositionKey,
   sourceGroupKey,
 } from "./identity";

@@ -30,6 +30,20 @@ export interface ActivePortfolio {
   version: Doc<"portfolioVersions">;
 }
 
+export function emptyProjection(): PortfolioProjection {
+  return {
+    projectorVersion: "portfolio-v1",
+    asOfDate: null,
+    positions: [],
+    totals: [],
+    assetClasses: [],
+    timeline: [],
+    hasExplicitValuations: false,
+    valuations: [],
+    cashFlows: [],
+  };
+}
+
 export async function activePortfolio(ctx: QueryCtx) {
   const { household } = await requireCurrentMembership(ctx);
   if (!household.activePortfolioVersionId) return null;
@@ -85,7 +99,7 @@ export async function overviewProjection(
       summary,
       positions: positions.map(decodePositionHeader),
       timeline: historicalTimeline,
-      cashFlows: transactions.map(decodePortfolioTransaction),
+      cashFlows: portfolioCashFlows(transactions),
       valuations: valuations.map(decodePortfolioValuation),
     }),
     counts: {
@@ -319,9 +333,9 @@ export async function completeProjection(
       assetClasses,
       sourceSnapshots,
       timeline,
-      cashFlows: facts
-        .filter((fact) => fact.kind === "transaction")
-        .map(decodePortfolioTransaction),
+      cashFlows: portfolioCashFlows(
+        facts.filter((fact) => fact.kind === "transaction"),
+      ),
     }),
     counts: {
       ranges: 5,
@@ -348,6 +362,12 @@ export async function logPortfolioRead(
       actual: await ctx.meta.getTransactionMetrics(),
     }),
   );
+}
+
+function portfolioCashFlows(transactions: Doc<"portfolioHistoryFacts">[]) {
+  return transactions
+    .map(decodePortfolioTransaction)
+    .filter((fact) => !fact.row.metadata.realizedSale);
 }
 
 function projection(input: {
@@ -383,10 +403,9 @@ async function portfolioSummary(
     .query("portfolioSummaries")
     .withIndex("by_versionId", (query) => query.eq("versionId", versionId))
     .take(2);
-  if (summaries.length !== 1)
+  const [summary] = summaries;
+  if (summaries.length !== 1 || !summary)
     throw new Error("Active portfolio summary is invalid");
-  const summary = summaries[0];
-  if (!summary) throw new Error("Active portfolio summary is invalid");
 
   return summary;
 }
@@ -481,33 +500,44 @@ export async function resolvePositionKey(
   return aliases[0]?.positionKey ?? requestedKey;
 }
 
-async function historyByKind(
+async function readBounded<T>(
+  range: AsyncIterable<T>,
+  maximum: number,
+  message: string,
+) {
+  const rows: T[] = [];
+  for await (const row of range) {
+    if (rows.length === maximum) capacityError(message);
+    rows.push(row);
+  }
+
+  return rows;
+}
+
+function historyByKind(
   ctx: QueryCtx,
   versionId: Id<"portfolioVersions">,
   kind: Doc<"portfolioHistoryFacts">["kind"],
 ) {
-  const facts = [];
   const range = ctx.db
     .query("portfolioHistoryFacts")
     .withIndex("by_versionId_and_kind_and_key", (query) =>
       query.eq("versionId", versionId).eq("kind", kind),
     );
-  for await (const fact of range) {
-    if (facts.length === maximumHistoryRangeRows)
-      capacityError("Portfolio history read capacity exceeded");
-    facts.push(fact);
-  }
 
-  return facts;
+  return readBounded(
+    range,
+    maximumHistoryRangeRows,
+    "Portfolio history read capacity exceeded",
+  );
 }
 
-async function historyByPositionAndKind(
+function historyByPositionAndKind(
   ctx: QueryCtx,
   versionId: Id<"portfolioVersions">,
   positionKey: string,
   kind: "holding",
 ) {
-  const facts = [];
   const range = ctx.db
     .query("portfolioHistoryFacts")
     .withIndex("by_versionId_and_positionKey_and_kind_and_key", (query) =>
@@ -516,21 +546,19 @@ async function historyByPositionAndKind(
         .eq("positionKey", positionKey)
         .eq("kind", kind),
     );
-  for await (const fact of range) {
-    if (facts.length === maximumHistoryRangeRows)
-      capacityError("Portfolio position history read capacity exceeded");
-    facts.push(fact);
-  }
 
-  return facts;
+  return readBounded(
+    range,
+    maximumHistoryRangeRows,
+    "Portfolio position history read capacity exceeded",
+  );
 }
 
-async function historyByTransactionScope(
+function historyByTransactionScope(
   ctx: QueryCtx,
   versionId: Id<"portfolioVersions">,
   transactionScope: string,
 ) {
-  const facts = [];
   const range = ctx.db
     .query("portfolioHistoryFacts")
     .withIndex("by_versionId_and_transactionScope_and_kind_and_key", (query) =>
@@ -539,91 +567,76 @@ async function historyByTransactionScope(
         .eq("transactionScope", transactionScope)
         .eq("kind", "transaction"),
     );
-  for await (const fact of range) {
-    if (facts.length === maximumHistoryRangeRows)
-      capacityError("Portfolio transaction history read capacity exceeded");
-    facts.push(fact);
-  }
 
-  return facts;
+  return readBounded(
+    range,
+    maximumHistoryRangeRows,
+    "Portfolio transaction history read capacity exceeded",
+  );
 }
 
-async function historyByAssetClass(
+function historyByAssetClass(
   ctx: QueryCtx,
   versionId: Id<"portfolioVersions">,
   assetClass: AssetClass,
 ) {
-  const facts = [];
   const range = ctx.db
     .query("portfolioHistoryFacts")
     .withIndex("by_versionId_and_assetClass_and_key", (query) =>
       query.eq("versionId", versionId).eq("assetClass", assetClass),
     );
-  for await (const fact of range) {
-    if (facts.length === maximumHistoryRangeRows)
-      capacityError("Portfolio asset-class history read capacity exceeded");
-    facts.push(fact);
-  }
 
-  return facts;
+  return readBounded(
+    range,
+    maximumHistoryRangeRows,
+    "Portfolio asset-class history read capacity exceeded",
+  );
 }
 
-async function historyByVersion(
-  ctx: QueryCtx,
-  versionId: Id<"portfolioVersions">,
-) {
-  const facts = [];
+function historyByVersion(ctx: QueryCtx, versionId: Id<"portfolioVersions">) {
   const range = ctx.db
     .query("portfolioHistoryFacts")
     .withIndex("by_versionId_and_key", (query) =>
       query.eq("versionId", versionId),
     );
-  for await (const fact of range) {
-    if (facts.length === maximumHistoryRangeRows)
-      capacityError("Portfolio history read capacity exceeded");
-    facts.push(fact);
-  }
 
-  return facts;
+  return readBounded(
+    range,
+    maximumHistoryRangeRows,
+    "Portfolio history read capacity exceeded",
+  );
 }
 
-async function scopesByAssetClass(
+function scopesByAssetClass(
   ctx: QueryCtx,
   versionId: Id<"portfolioVersions">,
   assetClass: AssetClass,
 ) {
-  const scopes = [];
   const range = ctx.db
     .query("portfolioHistoryScopes")
     .withIndex("by_versionId_and_assetClass_and_key_and_index", (query) =>
       query.eq("versionId", versionId).eq("assetClass", assetClass),
     );
-  for await (const scope of range) {
-    if (scopes.length === maximumScopeRangeRows)
-      capacityError("Portfolio asset-class scope read capacity exceeded");
-    scopes.push(scope);
-  }
 
-  return scopes;
+  return readBounded(
+    range,
+    maximumScopeRangeRows,
+    "Portfolio asset-class scope read capacity exceeded",
+  );
 }
 
-async function scopesByVersion(
-  ctx: QueryCtx,
-  versionId: Id<"portfolioVersions">,
-) {
-  const scopes = [];
+function scopesByVersion(ctx: QueryCtx, versionId: Id<"portfolioVersions">) {
   const range = ctx.db
     .query("portfolioHistoryScopes")
     .withIndex("by_versionId_and_key_and_index", (query) =>
       query.eq("versionId", versionId),
     );
-  for await (const scope of range) {
-    if (scopes.length === maximumScopeRangeRows)
-      capacityError("Portfolio history scope read capacity exceeded");
-    scopes.push(scope);
-  }
 
-  return scopes;
+  return readBounded(
+    range,
+    maximumScopeRangeRows,
+    "Portfolio history scope read capacity exceeded",
+  );
 }
 
 async function scopesByKeys(
@@ -631,6 +644,9 @@ async function scopesByKeys(
   versionId: Id<"portfolioVersions">,
   keys: string[],
 ) {
+  const maximumChunks = Math.ceil(
+    portfolioLimits.historyScopeKeys / portfolioLimits.scopeChunkKeys,
+  );
   const groups = await Promise.all(
     keys.map((key) =>
       ctx.db
@@ -638,15 +654,8 @@ async function scopesByKeys(
         .withIndex("by_versionId_and_key_and_index", (query) =>
           query.eq("versionId", versionId).eq("key", key),
         )
-        .take(
-          Math.ceil(
-            portfolioLimits.historyScopeKeys / portfolioLimits.scopeChunkKeys,
-          ) + 1,
-        ),
+        .take(maximumChunks + 1),
     ),
-  );
-  const maximumChunks = Math.ceil(
-    portfolioLimits.historyScopeKeys / portfolioLimits.scopeChunkKeys,
   );
   for (const group of groups)
     ensureMaximum(
