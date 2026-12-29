@@ -172,6 +172,52 @@ it("uses persisted valuation amounts in the SQL timeline even when holding obser
   });
 });
 
+it.each([true, false])(
+  "keeps legacy valuations only when an archived account has no position history (unused = %s)",
+  async (unused) => {
+    const tables = fixtures();
+    tables.accounts.push({
+      ...first(tables.accounts),
+      id: uuid(33),
+      name: "Archived generated account",
+      is_archived: true,
+    });
+    Object.assign(first(tables.portfolio_valuations), {
+      valuation_date: "2025-04-01",
+      current_value: "1100",
+    });
+    if (!unused)
+      tables.holding_snapshots.push({
+        ...first(tables.holding_snapshots),
+        id: uuid(73),
+        account_id: uuid(33),
+        import_batch_id: null,
+        current_value: "31000",
+      });
+
+    const t = await migrate(tables);
+    const read = async (timelinePolicy?: "legacySpot") =>
+      parseJson(
+        await t.query(internal.migrationViews.portfolioView, {
+          runKey,
+          legacyHouseholdId: uuid(11),
+          view: "overview",
+          quote,
+          timelinePolicy,
+        }),
+      );
+
+    expect(await read("legacySpot")).toMatchObject({
+      performance: { valuationCount: unused ? 1 : 0 },
+      timeline: [
+        ...(unused ? [{ snapshotDate: "2025-04-01", currentValue: 1100 }] : []),
+        { snapshotDate: "2025-05-01", currentValue: 150 },
+      ],
+    });
+    expect(await read()).toHaveProperty("performance.valuationCount", 0);
+  },
+);
+
 it("counts only the observations on each pre-declaration date, then carries holdings into the current summary", async () => {
   const tables = fixtures();
   tables.portfolio_valuations = [];

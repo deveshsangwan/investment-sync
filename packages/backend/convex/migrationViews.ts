@@ -3,8 +3,8 @@ import {
   valuePortfolioPublication,
   eligibleSnapshots,
   snapshotTimeline,
-  type PortfolioProjection,
   holdingsTimeline,
+  type PortfolioProjection,
   type HoldingFact,
   type SourceSnapshotFact,
   type ValuationQuote,
@@ -18,6 +18,8 @@ import {
 import {
   decodeSourceSnapshot,
   decodePortfolioHolding,
+  decodePortfolioTransaction,
+  decodePortfolioValuation,
 } from "./model/readEncoding";
 
 import { readHistoricalRates } from "./model/currencyRates";
@@ -135,9 +137,39 @@ export const portfolioView = internalQuery({
                     decodePortfolioHolding,
                   )
                 : [];
+            // SQL keeps reported household totals when an archived account
+            // has never contributed any facts. Keep the live view unchanged.
+            let legacyProjection = projection;
+            if (
+              visible &&
+              version &&
+              !observations.some((fact) => archived.has(fact.accountKey)) &&
+              !declarations.some((fact) => archived.has(fact.accountKey))
+            ) {
+              const transactions = await historyByKind(
+                ctx,
+                version._id,
+                "transaction",
+              );
+              if (
+                !transactions.some((doc) =>
+                  archived.has(decodePortfolioTransaction(doc).accountKey),
+                )
+              ) {
+                const valuations = (
+                  await historyByKind(ctx, version._id, "valuation")
+                ).map(decodePortfolioValuation);
+                legacyProjection = {
+                  ...projection,
+                  valuations,
+                  hasExplicitValuations: valuations.length > 0,
+                };
+              }
+            }
+
             return JSON.stringify(
               legacyOverview(
-                projection,
+                legacyProjection,
                 args.quote,
                 eligibleSnapshots(observations),
                 declarations,
@@ -297,8 +329,13 @@ function legacyOverview(
   }
 
   if (firstDeclaration) {
+    const visibleDates = new Set(
+      [...holdings, ...declarations]
+        .filter((fact) => !archived.has(fact.accountKey))
+        .map((fact) => fact.snapshotDate),
+    );
     holdingsTimeline(holdings, declarations, [], archived, (date, current) => {
-      if (date >= firstDeclaration)
+      if (date >= firstDeclaration && visibleDates.has(date))
         byDate.set(
           date,
           point(
