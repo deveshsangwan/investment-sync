@@ -272,3 +272,25 @@ it("counts only the observations on each pre-declaration date, then carries hold
     ],
   });
 });
+
+it("counts only reported asset profit in the SQL view and keeps the live fallback", async () => {
+  const t = await migrate();
+  const read = async (timelinePolicy?: "legacySpot") =>
+    parseJson(
+      await t.query(internal.migrationViews.portfolioView, {
+        runKey,
+        legacyHouseholdId: uuid(11),
+        view: "assetClassDetail",
+        assetClass: "indian_stock",
+        quote,
+        timelinePolicy,
+      }),
+    );
+
+  expect(await read()).toMatchObject({
+    summary: { pnlAmount: 50, pnlPercent: 50 },
+  });
+  expect(await read("legacySpot")).toMatchObject({
+    summary: { pnlAmount: 0, pnlPercent: 0 },
+  });
+});

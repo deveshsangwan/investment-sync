@@ -190,6 +190,34 @@ describe("source snapshot migration protocol", () => {
     },
   );
 
+  it("requires the historical USD quote even when valuations replace pre-declaration observations", async () => {
+    const tables = sourceTables("USD");
+    tables.transactions = [];
+    first(tables.portfolio_valuations).valuation_date = "2025-04-01";
+    for (const row of [
+      ...tables.accounts,
+      ...tables.instruments,
+      ...tables.holding_snapshots,
+    ])
+      row.currency = "USD";
+    for (const row of tables.holding_snapshots) {
+      row.snapshot_date = "2025-04-02";
+      row.import_batch_id = null;
+    }
+    const t = await migrate(tables);
+
+    const result = await t.query(internal.migrationViews.portfolioView, {
+      runKey,
+      legacyHouseholdId: uuid(11),
+      view: "overview",
+      timelinePolicy: "legacySpot",
+      quote: { status: "unavailable" },
+    });
+    expect(parseJson(result)).toEqual({
+      error: "CurrencyRateUnavailableError",
+    });
+  });
+
   it("preserves original declaration identity, reserves its row slot, audits empty exit and advances later observations", async () => {
     const tables = sourceTables();
     const t = await migrate(tables);
