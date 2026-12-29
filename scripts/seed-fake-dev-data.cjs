@@ -404,7 +404,7 @@ async function createHoldingSnapshots(sql, householdId, accounts, instruments) {
   let count = 0;
   for (const group of rows) {
     for (const point of group.values) {
-      await sql`
+      const result = await sql`
         insert into holding_snapshots (
           household_id,
           account_id,
@@ -434,8 +434,9 @@ async function createHoldingSnapshots(sql, householdId, accounts, instruments) {
             source: point.source,
           })}
         )
+        on conflict (household_id, account_id, instrument_id, snapshot_date, currency) do nothing
       `;
-      count += 1;
+      count += result.count;
     }
   }
 

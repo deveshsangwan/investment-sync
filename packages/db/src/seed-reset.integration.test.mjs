@@ -76,6 +76,26 @@ it.skipIf(!process.env.TEST_DATABASE_URL)(
               valuations.slice(1).map((row) => row.metadata.fakeSeed),
             ).toEqual([true, true, true]);
           }
+          const [replacement] = await tx`update holding_snapshots
+            set source_payload = '{"source":"import"}', current_value = 999
+            where household_id = ${mine.id} and snapshot_date = '2026-05-31'
+              and source_payload ->> 'source' = 'tickertape export'
+              and instrument_id in (select id from instruments where symbol = 'FAKETCS')
+            returning *`;
+          expect(replacement).toBeDefined();
+
+          for (let attempt = 0; attempt < 2; attempt++) {
+            const result = await seed.seedPortfolio(tx, options);
+            expect(result.holdingSnapshotCount).toBe(11);
+            expect(
+              await tx`select * from holding_snapshots where id = ${replacement.id}`,
+            ).toEqual([replacement]);
+            expect(
+              await tx`select id from holding_snapshots where household_id = ${mine.id}
+              and source_payload @> '{"fakeSeed":true}'`,
+            ).toHaveLength(11);
+          }
+
           expect(
             await tx`select id from accounts where id = ${shared.id}`,
           ).toHaveLength(1);
