@@ -19,6 +19,10 @@ for (const table of [
   test(`rollback blocks a write confined to ${table}`, () => {
     const fixture = createRollbackFixture();
     const initial = structuredClone(fixture.targetSnapshot);
+    delete fixture.targetSnapshot.tables[table];
+    assert.throws(() => buildReverseReplayPlan(fixture), {
+      code: "incomplete_target_export",
+    });
     fixture.targetSnapshot.tables[table] = [];
     assert.equal(
       verifyNoConvexWrites(initial, fixture.targetSnapshot).unchanged,
@@ -36,7 +40,7 @@ for (const table of [
   });
 }
 
-test("fileless manual policy batches block recovery even in older packets without a policy table", () => {
+test("fileless manual policy batches block recovery even in otherwise empty policy inventories", () => {
   const fixture = createRollbackFixture();
   const { sourceFiles, importBatches } = fixture.targetSnapshot.tables;
   const batch = importBatches.at(-1);

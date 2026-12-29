@@ -383,7 +383,7 @@ function verifyNoConvexWrites(initialSnapshot, currentSnapshot) {
 }
 
 function replayableTargetTables(tables) {
-  // Older exports predate these tables. SQL cannot restore nonempty ones.
+  // An omitted inventory cannot prove the absence of Convex-only writes.
   const replayable = { ...tables };
   for (const name of [
     "householdInvites",
@@ -391,7 +391,7 @@ function replayableTargetTables(tables) {
     "manualPolicies",
     "historicalCurrencyRates",
   ]) {
-    if (!Object.hasOwn(replayable, name)) continue;
+    if (!Object.hasOwn(replayable, name)) reject("incomplete_target_export");
     if (!Array.isArray(replayable[name]) || replayable[name].length)
       reject("unsupported_convex_writes");
 

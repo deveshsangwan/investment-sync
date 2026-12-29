@@ -770,3 +770,56 @@ describe("guarded migration loading", () => {
     ).toBeNull();
   });
 });
+
+it("exports Convex-only records so recovery can detect writes without import batches", async () => {
+  const t = await migrate();
+  const inserted = await t.run(async (ctx) => {
+    const member = first(await ctx.db.query("householdMembers").take(1));
+    const { householdId, userId } = member;
+    return {
+      householdInvites: await ctx.db.insert("householdInvites", {
+        householdId,
+        createdBy: userId,
+        email: "guest@example.invalid",
+        tokenHash: "fixture",
+        expiresAt: 1,
+        status: "pending",
+      }),
+      householdAuditEvents: await ctx.db.insert("householdAuditEvents", {
+        householdId,
+        actorUserId: userId,
+        action: "invite",
+        target: "fixture",
+        createdAt: 1,
+      }),
+      manualPolicies: await ctx.db.insert("manualPolicies", {
+        householdId,
+        provider: "fixture",
+        name: "Policy",
+        createdAt: 1,
+      }),
+      historicalCurrencyRates: await ctx.db.insert("historicalCurrencyRates", {
+        date: "2025-04-01",
+        rateDate: "2025-04-01",
+        rate: "80",
+        fetchedAt: evaluationTime,
+        provider: "frankfurter-ecb",
+      }),
+    };
+  });
+  for (const table of [
+    "householdInvites",
+    "householdAuditEvents",
+    "manualPolicies",
+    "historicalCurrencyRates",
+  ] as const) {
+    const result = await t.query(internal.migration.exportPage, {
+      runKey,
+      table,
+      paginationOpts: { cursor: null, numItems: 100 },
+    });
+    expect(parseJson(result.pageJson)).toContainEqual(
+      expect.objectContaining({ _id: inserted[table] }),
+    );
+  }
+});
