@@ -232,6 +232,7 @@ export function holdingsTimeline(
   declarations: SourceSnapshotFact[] = [],
   observationDates: string[] = [],
   archivedAccountKeys: ReadonlySet<string> = new Set(),
+  visitSelection?: (date: string, current: HoldingFact[]) => void,
 ): NativeTimelinePoint[] {
   const firstDate = [...holdings, ...declarations]
     .map((fact) => fact.snapshotDate)
@@ -283,6 +284,13 @@ export function holdingsTimeline(
     }
 
     updateTimelineSelection(selection, false, archivedAccountKeys);
+
+    if (visitSelection) {
+      const current = Array.from(selection.current.values(), ({ fact }) => fact)
+        .filter((fact) => !archivedAccountKeys.has(fact.accountKey))
+        .sort(compareHoldings);
+      visitSelection(snapshotDate, current);
+    }
 
     return {
       snapshotDate,
