@@ -1,9 +1,12 @@
+import type { Currency } from "@investment-sync/importers";
 import {
   valuePortfolioPublication,
   eligibleSnapshots,
   snapshotTimeline,
   type PortfolioProjection,
-  type NativeTimelinePoint,
+  holdingsTimeline,
+  type HoldingFact,
+  type SourceSnapshotFact,
   type ValuationQuote,
 } from "@investment-sync/portfolio-domain";
 import { v } from "convex/values";
@@ -126,25 +129,19 @@ export const portfolioView = internalQuery({
               .map((fact) => fact.snapshotDate)
               .sort()[0];
 
-            // Before complete declarations SQL grouped only the observations
-            // made that day. The live holdings chart always carries forward.
             const observations =
-              version && !projection.valuations.length
-                ? (await historyByKind(ctx, version._id, "holding"))
-                    .map(decodePortfolioHolding)
-                    .filter(
-                      (fact) =>
-                        !archived.has(fact.accountKey) &&
-                        (!firstDeclaration ||
-                          fact.snapshotDate < firstDeclaration),
-                    )
+              version && (!projection.valuations.length || firstDeclaration)
+                ? (await historyByKind(ctx, version._id, "holding")).map(
+                    decodePortfolioHolding,
+                  )
                 : [];
-            const reported = snapshotTimeline(eligibleSnapshots(observations));
             return JSON.stringify(
               legacyOverview(
                 projection,
                 args.quote,
-                reported,
+                eligibleSnapshots(observations),
+                declarations,
+                archived,
                 firstDeclaration,
               ),
             );
@@ -239,7 +236,9 @@ export const portfolioView = internalQuery({
 function legacyOverview(
   projection: PortfolioProjection,
   quote: ValuationQuote,
-  reported: NativeTimelinePoint[],
+  holdings: HoldingFact[],
+  declarations: SourceSnapshotFact[],
+  archived: ReadonlySet<string>,
   firstDeclaration?: string,
 ) {
   const overview = valuePortfolioPublication(
@@ -248,44 +247,77 @@ function legacyOverview(
     { view: "overview" },
   );
   const rate = quote.status === "unavailable" ? undefined : Number(quote.rate);
-  const timeline = legacyPoints(projection, reported, firstDeclaration).map(
-    (point) => {
-      let invested = 0,
-        current = 0,
-        profit = 0;
-      const rows =
-        point.displayAmounts?.map(
-          ([currency, investedAmount, currentValue]) => ({
-            currency,
-            investedAmount,
-            currentValue,
-            pnlAmount: 0,
-          }),
-        ) ?? point.totals;
+  const hasValuations = projection.valuations.length > 0;
+  function point(snapshotDate: string, rows: LegacyAmount[]) {
+    let invested = 0;
+    let current = 0;
+    let profit = 0;
 
-      for (const total of rows) {
-        if (rate === undefined && total.currency === "USD")
-          throw new Error("USD/INR exchange rate is unavailable");
-        const multiplier =
-          total.currency === "INR"
-            ? 1
-            : total.currency === "USD"
-              ? (rate ?? 0)
-              : 0;
-        invested += Number(total.investedAmount) * multiplier;
-        current += Number(total.currentValue) * multiplier;
-        profit += Number(total.pnlAmount) * multiplier;
-      }
-      return {
-        snapshotDate: point.snapshotDate,
-        investedAmount: Math.round(invested * 100) / 100,
-        currentValue: Math.round(current * 100) / 100,
-        ...(projection.valuations.length
-          ? { pnlAmount: Math.round(profit * 100) / 100 }
-          : {}),
-        currency: "INR" as const,
-      };
-    },
+    // SQL converts each holding before summing in display order. Aggregating
+    // by currency first can move half-paise values across a rounding boundary.
+    for (const row of rows) {
+      if (rate === undefined && row.currency === "USD")
+        throw new Error("USD/INR exchange rate is unavailable");
+      const multiplier =
+        row.currency === "INR" ? 1 : row.currency === "USD" ? (rate ?? 0) : 0;
+      const cost = Number(row.investedAmount);
+      const value = Number(row.currentValue);
+      invested += cost * multiplier;
+      current += value * multiplier;
+      profit += Number(row.pnlAmount ?? value - cost) * multiplier;
+    }
+
+    return {
+      snapshotDate,
+      investedAmount: Math.round(invested * 100) / 100,
+      currentValue: Math.round(current * 100) / 100,
+      ...(hasValuations ? { pnlAmount: Math.round(profit * 100) / 100 } : {}),
+      currency: "INR" as const,
+    };
+  }
+
+  const byDate = new Map<string, ReturnType<typeof point>>();
+  if (!hasValuations) {
+    // Until the first declaration only observations made that day count.
+    const daily = holdings.filter(
+      (fact) =>
+        !archived.has(fact.accountKey) &&
+        (!firstDeclaration || fact.snapshotDate < firstDeclaration),
+    );
+    for (const { snapshotDate, displayAmounts } of snapshotTimeline(daily)) {
+      const rows = (displayAmounts ?? []).map(
+        ([currency, investedAmount, currentValue]) => ({
+          currency,
+          investedAmount,
+          currentValue,
+        }),
+      );
+      byDate.set(snapshotDate, point(snapshotDate, rows));
+    }
+  }
+
+  if (firstDeclaration) {
+    holdingsTimeline(holdings, declarations, [], archived, (date, current) => {
+      if (date >= firstDeclaration)
+        byDate.set(
+          date,
+          point(
+            date,
+            current.map((fact) => fact.row),
+          ),
+        );
+    });
+  }
+
+  // A persisted valuation overrides selected holdings on its reporting date.
+  for (const valuation of projection.valuations)
+    byDate.set(
+      valuation.valuationDate,
+      point(valuation.valuationDate, [valuation]),
+    );
+
+  const timeline = [...byDate.values()].sort((a, b) =>
+    a.snapshotDate.localeCompare(b.snapshotDate),
   );
   const { asOfDate, investedAmount, currentValue, pnlAmount } =
     overview.summary;
@@ -303,41 +335,9 @@ function legacyOverview(
   return { ...overview, timeline };
 }
 
-function legacyPoints(
-  projection: PortfolioProjection,
-  reported: NativeTimelinePoint[],
-  firstDeclaration?: string,
-) {
-  const byDate = new Map(reported.map((point) => [point.snapshotDate, point]));
-  for (const {
-    valuationDate,
-    currency,
-    investedAmount,
-    currentValue,
-    pnlAmount,
-  } of projection.valuations) {
-    const point = byDate.get(valuationDate) ?? {
-      snapshotDate: valuationDate,
-      totals: [],
-    };
-    point.totals.push({
-      currency,
-      investedAmount,
-      currentValue,
-      pnlAmount: pnlAmount ?? "0",
-    });
-    byDate.set(valuationDate, point);
-  }
-
-  if (firstDeclaration) {
-    for (const point of projection.timeline)
-      if (
-        point.snapshotDate >= firstDeclaration &&
-        !byDate.has(point.snapshotDate)
-      )
-        byDate.set(point.snapshotDate, point);
-  }
-  return [...byDate.values()].sort((a, b) =>
-    a.snapshotDate.localeCompare(b.snapshotDate),
-  );
+interface LegacyAmount {
+  currency: Currency;
+  investedAmount: number | string;
+  currentValue: number | string;
+  pnlAmount?: number | string;
 }

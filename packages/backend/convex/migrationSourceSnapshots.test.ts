@@ -14,6 +14,7 @@ import { modules } from "./test.setup";
 import {
   beginArguments,
   creationTime,
+  evaluationTime,
   first,
   fixtures,
   migrate,
@@ -22,7 +23,7 @@ import {
   uuid,
 } from "../test/migrationFixtures";
 
-function sourceTables() {
+function sourceTables(currency: "INR" | "USD" = "INR") {
   const tables = fixtures();
   const batch = first(tables.import_batches);
   batch.source_sequence = Date.parse(creationTime) + 10;
@@ -33,7 +34,7 @@ function sourceTables() {
     accountName: "Fake stocks",
     provider: "Fake broker",
     assetClass: "indian_stock",
-    currency: "INR",
+    currency,
     sourceGroup: "",
     completeness: "complete",
     metadata: {},
@@ -138,6 +139,57 @@ afterEach(() => {
 });
 
 describe("source snapshot migration protocol", () => {
+  it.each([true, false])(
+    "applies frozen FX only to actual declared holdings (has holdings = %s)",
+    async (hasHoldings) => {
+      const tables = sourceTables("USD");
+      tables.transactions = [];
+      tables.portfolio_valuations = [];
+      for (const row of [
+        ...tables.accounts,
+        ...tables.instruments,
+        ...tables.holding_snapshots,
+      ])
+        row.currency = "USD";
+      for (const row of tables.holding_snapshots)
+        row.current_value = row.id === uuid(73) ? "200.02" : "100";
+      if (!hasHoldings) tables.holding_snapshots = [];
+
+      const t = await migrate(tables);
+      const read = async (withRate: boolean) =>
+        parseJson(
+          await t.query(internal.migrationViews.portfolioView, {
+            runKey,
+            legacyHouseholdId: uuid(11),
+            view: "overview",
+            timelinePolicy: "legacySpot",
+            quote: withRate
+              ? {
+                  status: "fresh",
+                  provider: "frankfurter",
+                  rate: "82.25",
+                  fetchedAt: evaluationTime,
+                }
+              : { status: "unavailable" },
+          }),
+        );
+
+      expect(await read(hasHoldings)).toMatchObject({
+        timeline: [
+          {
+            snapshotDate: "2025-05-01",
+            currentValue: hasHoldings ? 24676.65 : 0,
+          },
+          { snapshotDate: "2025-05-02", currentValue: 0 },
+        ],
+      });
+      if (hasHoldings)
+        expect(await read(false)).toEqual({
+          error: "CurrencyRateUnavailableError",
+        });
+    },
+  );
+
   it("preserves original declaration identity, reserves its row slot, audits empty exit and advances later observations", async () => {
     const tables = sourceTables();
     const t = await migrate(tables);
