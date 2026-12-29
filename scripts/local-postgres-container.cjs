@@ -1,4 +1,4 @@
-const { spawnSync } = require("node:child_process");
+const childProcess = require("node:child_process");
 
 const CONTAINER_NAME = "investment-sync-postgres";
 const VOLUME_NAME = "investment-sync-postgres";
@@ -7,10 +7,11 @@ const IMAGE = "postgres:16-alpine";
 const PGDATA = "/var/lib/postgresql/mount/data";
 const PGDATA_ENV = `PGDATA=${PGDATA}`;
 
-function run(command, args, options = {}) {
-  const result = spawnSync(command, args, {
+function container(args, options = {}) {
+  const result = childProcess.spawnSync("container", args, {
     stdio: options.quiet ? "pipe" : "inherit",
     encoding: "utf8",
+    timeout: options.timeout,
   });
 
   if (!options.allowFailure && result.status !== 0) {
@@ -18,10 +19,6 @@ function run(command, args, options = {}) {
   }
 
   return result;
-}
-
-function container(args, options) {
-  return run("container", args, options);
 }
 
 function exists() {
@@ -67,7 +64,39 @@ function failIfNotRunning() {
   process.exit(1);
 }
 
-function up() {
+async function waitForPostgres() {
+  failIfNotRunning();
+
+  // The image starts a socket-only server during initialization.
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    const result = container(
+      [
+        "exec",
+        CONTAINER_NAME,
+        "pg_isready",
+        "--host",
+        "127.0.0.1",
+        "--username",
+        "investment_sync",
+        "--dbname",
+        "postgres",
+        "--timeout",
+        "1",
+      ],
+      { quiet: true, allowFailure: true, timeout: 3000 },
+    );
+    if (result.status === 0) return;
+
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  }
+
+  throw new Error(
+    `Timed out waiting for Postgres. Check pnpm db:container:logs`,
+  );
+}
+
+async function up() {
   container(["system", "start"]);
 
   container(["volume", "create", VOLUME_NAME], {
@@ -77,7 +106,7 @@ function up() {
 
   if (exists()) {
     container(["start", CONTAINER_NAME]);
-    failIfNotRunning();
+    await waitForPostgres();
     console.log(`Postgres container started: ${CONTAINER_NAME}`);
     return;
   }
@@ -102,7 +131,7 @@ function up() {
     IMAGE,
   ]);
 
-  failIfNotRunning();
+  await waitForPostgres();
 
   console.log(
     "DATABASE_URL=postgresql://investment_sync:investment_sync@localhost:54329/investment_sync_dev",
@@ -118,8 +147,8 @@ function logs() {
   container(["logs", CONTAINER_NAME]);
 }
 
-function prepareTestDatabase() {
-  failIfNotRunning();
+async function prepareTestDatabase() {
+  await waitForPostgres();
 
   const existsResult = container(
     [
@@ -152,19 +181,22 @@ function prepareTestDatabase() {
   console.log("Local integration-test database is ready");
 }
 
-const command = process.argv[2];
+async function main(command) {
+  if (command === "up") return up();
+  if (command === "down") return down();
+  if (command === "logs") return logs();
+  if (command === "prepare-test") return prepareTestDatabase();
 
-if (command === "up") {
-  up();
-} else if (command === "down") {
-  down();
-} else if (command === "logs") {
-  logs();
-} else if (command === "prepare-test") {
-  prepareTestDatabase();
-} else {
-  console.error(
+  throw new Error(
     "Usage: node scripts/local-postgres-container.cjs <up|prepare-test|down|logs>",
   );
-  process.exit(1);
 }
+
+if (require.main === module) {
+  main(process.argv[2]).catch((error) => {
+    console.error(error.message);
+    process.exitCode = 1;
+  });
+}
+
+module.exports = { main };

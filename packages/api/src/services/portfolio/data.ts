@@ -9,6 +9,7 @@ import {
 import { and, eq, inArray, sql } from "drizzle-orm";
 import {
   holdingsAtSourceSnapshot,
+  timelineColumns,
   retainedAtDeclaredSnapshotSql,
 } from "./latest-holdings";
 import { cachedPortfolioData } from "./cache";
@@ -80,32 +81,40 @@ export async function holdingSnapshotTimelineRows(
   );
 }
 
+export function positionTotalsInInr(
+  holdings: CurrentHoldingRow[],
+  rate: number | undefined,
+) {
+  let investedAmount = 0;
+  let currentValue = 0;
+  for (const holding of holdings) {
+    investedAmount += convertToInr(
+      Number(holding.investedAmount),
+      holding.currency,
+      rate,
+    );
+    currentValue += convertToInr(
+      Number(holding.currentValue),
+      holding.currency,
+      rate,
+    );
+  }
+  return { investedAmount, currentValue };
+}
+
 async function holdingSnapshotTimelineRowsUncached(
   ctx: PortfolioContext,
   includePnl: boolean,
 ) {
   const rows = await ctx.db
-    .select({
-      accountId: holdingSnapshots.accountId,
-      instrumentId: holdingSnapshots.instrumentId,
-      snapshotDate: holdingSnapshots.snapshotDate,
-      investedAmount: holdingSnapshots.investedAmount,
-      currentValue: holdingSnapshots.currentValue,
-      currency: holdingSnapshots.currency,
-      sourcePayload: holdingSnapshots.sourcePayload,
-      sourceSheet: sql<string>`coalesce(${holdingSnapshots.sourcePayload}->>'sourceSheet', '')`,
-      accountName: accounts.name,
-      provider: accounts.provider,
-      instrumentName: instruments.name,
-      assetClass: instruments.assetClass,
-    })
+    .select(timelineColumns)
     .from(holdingSnapshots)
     .innerJoin(accounts, eq(accounts.id, holdingSnapshots.accountId))
     .innerJoin(instruments, eq(instruments.id, holdingSnapshots.instrumentId))
     .where(
       and(
         eq(holdingSnapshots.householdId, ctx.membership.householdId),
-        retainedAtDeclaredSnapshotSql(),
+        retainedAtDeclaredSnapshotSql(ctx),
       ),
     )
     .orderBy(
@@ -118,10 +127,7 @@ async function holdingSnapshotTimelineRowsUncached(
     ctx.db,
   );
   const totalsByDate = aggregateSnapshotTotalsByDate(rows, usdInrRate?.rate);
-  const declarations = await ctx.db
-    .select({ snapshotDate: sourceSnapshots.snapshotDate })
-    .from(sourceSnapshots)
-    .where(eq(sourceSnapshots.householdId, ctx.membership.householdId));
+  const declarations = await sourceSnapshotDates(ctx);
   const firstDeclarationDate = declarations
     .map((declaration) => declaration.snapshotDate)
     .sort()[0];
@@ -148,28 +154,10 @@ async function holdingSnapshotTimelineRowsUncached(
         0,
       ),
     );
-    totalsByDate.set(snapshotDate, {
-      investedAmount: current.reduce(
-        (total, row) =>
-          total +
-          convertToInr(
-            Number(row.investedAmount),
-            row.currency,
-            usdInrRate?.rate,
-          ),
-        0,
-      ),
-      currentValue: current.reduce(
-        (total, row) =>
-          total +
-          convertToInr(
-            Number(row.currentValue),
-            row.currency,
-            usdInrRate?.rate,
-          ),
-        0,
-      ),
-    });
+    totalsByDate.set(
+      snapshotDate,
+      positionTotalsInInr(current, usdInrRate?.rate),
+    );
   }
 
   return [...totalsByDate.entries()]
@@ -194,20 +182,7 @@ export async function assetClassSnapshotRows(
     `portfolio.assetClassSnapshots.${assetClass}`,
     () =>
       ctx.db
-        .select({
-          instrumentId: holdingSnapshots.instrumentId,
-          accountId: holdingSnapshots.accountId,
-          snapshotDate: holdingSnapshots.snapshotDate,
-          investedAmount: holdingSnapshots.investedAmount,
-          currentValue: holdingSnapshots.currentValue,
-          currency: holdingSnapshots.currency,
-          sourcePayload: holdingSnapshots.sourcePayload,
-          sourceSheet: sql<string>`coalesce(${holdingSnapshots.sourcePayload}->>'sourceSheet', '')`,
-          accountName: accounts.name,
-          provider: accounts.provider,
-          instrumentName: instruments.name,
-          assetClass: instruments.assetClass,
-        })
+        .select(timelineColumns)
         .from(holdingSnapshots)
         .innerJoin(accounts, eq(accounts.id, holdingSnapshots.accountId))
         .innerJoin(
@@ -218,7 +193,7 @@ export async function assetClassSnapshotRows(
           and(
             eq(holdingSnapshots.householdId, ctx.membership.householdId),
             eq(instruments.assetClass, assetClass),
-            retainedAtDeclaredSnapshotSql(),
+            retainedAtDeclaredSnapshotSql(ctx),
           ),
         )
         .orderBy(
@@ -239,20 +214,7 @@ export async function historyByHoldingPositions(
   if (instrumentIds.length === 0) return new Map();
 
   const rows = await ctx.db
-    .select({
-      instrumentId: holdingSnapshots.instrumentId,
-      accountId: holdingSnapshots.accountId,
-      snapshotDate: holdingSnapshots.snapshotDate,
-      investedAmount: holdingSnapshots.investedAmount,
-      currentValue: holdingSnapshots.currentValue,
-      currency: holdingSnapshots.currency,
-      sourcePayload: holdingSnapshots.sourcePayload,
-      sourceSheet: sql<string>`coalesce(${holdingSnapshots.sourcePayload}->>'sourceSheet', '')`,
-      accountName: accounts.name,
-      provider: accounts.provider,
-      instrumentName: instruments.name,
-      assetClass: instruments.assetClass,
-    })
+    .select(timelineColumns)
     .from(holdingSnapshots)
     .innerJoin(accounts, eq(accounts.id, holdingSnapshots.accountId))
     .innerJoin(instruments, eq(instruments.id, holdingSnapshots.instrumentId))
@@ -313,6 +275,8 @@ export async function sourceSnapshotDates(
   ctx: PortfolioContext,
   assetClass?: AssetClass,
 ) {
+  if (ctx.legacySnapshot) return [];
+
   return ctx.db
     .select({ snapshotDate: sourceSnapshots.snapshotDate })
     .from(sourceSnapshots)

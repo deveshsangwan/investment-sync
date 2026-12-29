@@ -18,7 +18,10 @@ import {
   holdingRow,
   requireTestDatabaseUrlInCi,
   resetDatabase,
-  testDatabase,
+  declaration,
+  liquidation,
+  raceCommits,
+  suiteDatabase,
   testDatabaseUrl,
   type ImportFixture,
 } from "../import-test-support";
@@ -39,20 +42,6 @@ vi.mock("../currency-rates", () => ({
 requireTestDatabaseUrlInCi();
 
 const describeDb = testDatabaseUrl ? describe : describe.skip;
-function declaration(sourceDate: string, accountName = "US Stocks") {
-  return {
-    kind: "source_snapshot",
-    sourceType: "vested_drivewealth_xlsx",
-    sourceDate,
-    accountName,
-    provider: "Vested / DriveWealth",
-    assetClass: "us_stock",
-    currency: "USD",
-    sourceGroup: "",
-    completeness: "complete",
-    metadata: {},
-  };
-}
 function holding(
   sourceDate: string,
   accountName = "US Stocks",
@@ -75,12 +64,10 @@ function holding(
 }
 
 describeDb("SQL explicit source snapshots", () => {
+  const getDatabase = suiteDatabase();
   let db: Database;
   beforeAll(() => {
-    const database = testDatabase();
-    if (!database) throw new Error("TEST_DATABASE_URL required");
-
-    db = database;
+    db = getDatabase();
   });
   beforeEach(() => resetDatabase(db));
   async function commit(
@@ -112,21 +99,7 @@ describeDb("SQL explicit source snapshots", () => {
     async (withSales) => {
       const fixture = await createFixture(db, [holding("2025-01-01")]);
       await commit(fixture);
-      const parsed = parseImportFile(
-        vestedWorkbook({
-          holdings: [],
-          ...(withSales
-            ? {
-                sales: [["FAKE", "2025-02-01", "2024-01-01", 10, 150, 100, 50]],
-              }
-            : {}),
-        }),
-      );
-      const rows = parsed.rows.map((row) =>
-        row.kind === "source_snapshot"
-          ? { ...row, sourceDate: "2025-02-01" }
-          : { ...row },
-      );
+      const { rows } = liquidation(withSales);
       await commit(fixture, rows);
       expect(await latestCurrentHoldings(context(fixture))).toEqual([]);
       expect(await exitedCurrentHoldings(context(fixture))).toMatchObject([
@@ -245,13 +218,11 @@ describeDb("SQL explicit source snapshots", () => {
     const batchB = await createBatch(db, fixture.membership, [
       declaration("2025-02-01"),
     ]);
-    await Promise.all(
-      [batchA, batchB].map((batchId) =>
-        runImportEffect(
-          commitImport(contextFor(db, fixture), fixture.membership, batchId),
-        ),
-      ),
-    );
+    const commits = await raceCommits(fixture, batchB, batchA);
+    expect(commits.map((result) => result.status)).toEqual([
+      "fulfilled",
+      "fulfilled",
+    ]);
     const batches = await db.select().from(importBatches);
     const sequences = batches.map((batch) => batch.sourceSequence);
     expect(new Set(sequences).size).toBe(3);

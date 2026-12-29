@@ -127,6 +127,13 @@ async function loadSnapshot(snapshot, snapshotPath, connection, runKey) {
 }
 
 function verifySourceArtifacts(snapshot, snapshotPath) {
+  if (
+    new Date(snapshot.evaluationTime).toISOString() !== snapshot.evaluationTime
+  )
+    throw new Error(
+      "Re-export with a canonical UTC evaluation time before loading",
+    );
+
   for (const file of snapshot.sourceFiles.filter(
     (file) => file.status === "available",
   )) {
@@ -171,11 +178,11 @@ async function main() {
     snapshot.sourceKind,
   );
   const runKey = requireRunId(args.get("run-id"));
-  verifySourceArtifacts(snapshot, snapshotPath);
   console.log(
     `Target: ${connection.deployment} (${snapshot.sourceKind}); ${connection.url}`,
   );
   if (args.get("apply") !== "yes") {
+    verifySourceArtifacts(snapshot, snapshotPath);
     console.log(
       "Dry run: snapshot checksums and target classification passed; no target writes",
     );

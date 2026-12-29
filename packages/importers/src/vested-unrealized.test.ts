@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import * as XLSX from "xlsx";
+import { writeWorkbook } from "./workbook-fixtures";
 import { parseExactImportFile, parseImportFile } from "./index";
 
 const requiredHeaders = [
@@ -18,14 +19,7 @@ function vestedFile(rows: unknown[][]) {
     "Unrealized P&L - Summary ",
   );
 
-  const content: unknown = XLSX.write(workbook, {
-    type: "buffer",
-    bookType: "xlsx",
-  });
-
-  if (!Buffer.isBuffer(content)) {
-    throw new Error("Expected generated workbook buffer");
-  }
+  const content = writeWorkbook(workbook);
 
   return { fileName: "fake-vested.xlsx", content };
 }

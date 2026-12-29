@@ -1,4 +1,5 @@
 import * as XLSX from "xlsx";
+import { writeWorkbook } from "./workbook-fixtures";
 
 export const realizedHeaders = [
   "Security",
@@ -58,9 +59,6 @@ export function vestedWorkbook({
 
   return {
     fileName: "fake-vested.xlsx",
-    content: XLSX.write(workbook, {
-      type: "buffer",
-      bookType: "xlsx",
-    }) as Buffer,
+    content: writeWorkbook(workbook),
   };
 }

@@ -1,56 +1,7 @@
 import { v } from "convex/values";
-import type { Id } from "../_generated/dataModel";
-import { internalQuery, type QueryCtx } from "../_generated/server";
+import { internalQuery } from "../_generated/server";
 import { utf8Bytes } from "../model/importLimits";
-
-function projectionRange(
-  ctx: QueryCtx,
-  versionId: Id<"portfolioVersions">,
-  table: string,
-) {
-  switch (table) {
-    case "portfolioHistoryFacts":
-      return ctx.db
-        .query(table)
-        .withIndex("by_versionId_and_key", (q) => q.eq("versionId", versionId));
-    case "portfolioHistoryScopes":
-      return ctx.db
-        .query(table)
-        .withIndex("by_versionId_and_key_and_index", (q) =>
-          q.eq("versionId", versionId),
-        );
-    case "portfolioPositions":
-      return ctx.db
-        .query(table)
-        .withIndex("by_versionId_and_positionKey", (q) =>
-          q.eq("versionId", versionId),
-        );
-    case "portfolioSummaries":
-      return ctx.db
-        .query(table)
-        .withIndex("by_versionId", (q) => q.eq("versionId", versionId));
-    case "assetClassSummaries":
-      return ctx.db
-        .query(table)
-        .withIndex("by_versionId_and_assetClass", (q) =>
-          q.eq("versionId", versionId),
-        );
-    case "portfolioTimeline":
-      return ctx.db
-        .query(table)
-        .withIndex("by_versionId_and_assetClass_and_date", (q) =>
-          q.eq("versionId", versionId),
-        );
-    case "publicationReceipts":
-      return ctx.db
-        .query(table)
-        .withIndex("by_versionId_and_stage_and_index", (q) =>
-          q.eq("versionId", versionId),
-        );
-    default:
-      throw new Error("Unsupported projection table");
-  }
-}
+import { projectionRange } from "../model/publicationProjection";
 
 export const page = internalQuery({
   args: {

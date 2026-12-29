@@ -8,6 +8,7 @@ import {
   accountKey,
   instrumentKey,
   canonicalPositionKey,
+  positionKey,
   sourceGroupKey,
 } from "@investment-sync/portfolio-domain";
 import type {
@@ -19,16 +20,8 @@ import type {
 } from "@investment-sync/portfolio-domain";
 import { z } from "zod";
 import type { Doc, Id } from "../_generated/dataModel";
+import { provenanceSchema } from "./portfolioEncoding";
 
-const provenanceSchema = z.object({
-  batchId: z.string(),
-  parserVersion: z.string(),
-  sequence: z.number().int(),
-  sourceSequence: z.number().int().safe().optional(),
-  rowNumber: z.number().int(),
-  fallbackDate: z.string(),
-  legacyId: z.string().optional(),
-});
 const holdingPayloadSchema = z.object({
   snapshotCreationOrder: provenanceSchema
     .pick({ sequence: true, rowNumber: true })
@@ -140,15 +133,15 @@ export function decodePosition(
 }
 
 export function decodePortfolioHolding(doc: Doc<"portfolioHistoryFacts">) {
-  if (doc.kind !== "holding" || !doc.positionKey)
-    throw new Error("Portfolio history fact has no holding identity");
+  if (doc.kind !== "holding")
+    throw new Error("Portfolio history fact has the wrong kind");
 
   const payload = parseJson(doc.factJson, holdingPayloadSchema);
 
   return holdingFact(payload, {
     accountKey: accountKey(payload.row),
     instrumentKey: instrumentKey(payload.row),
-    positionKey: doc.positionKey,
+    positionKey: doc.positionKey ?? positionKey(payload.row),
     factKey: primaryFactKey(payload.provenance),
   });
 }

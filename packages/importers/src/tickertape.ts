@@ -5,7 +5,6 @@ import {
   objectFromRow,
   parseCsv,
   parseNumber,
-  parseRequiredNumber,
   sourceDateFromText,
   toStringValue,
 } from "./utils";
@@ -14,11 +13,7 @@ export const tickertapeStockImporter: PortfolioImporter = {
   sourceType: "tickertape_stock_csv",
   parserVersion: "tickertape-stock-v1",
   detect(file: ImportFile) {
-    const text = file.content.toString(
-      "utf8",
-      0,
-      Math.min(file.content.length, 2000),
-    );
+    const text = file.content.toString("utf8", 0, 2000);
     const isStock =
       text.includes("https://tickertape.in/portfolio?tab=holdings") ||
       (text.includes("Security") && text.includes("Average Cost"));
@@ -47,16 +42,31 @@ export const tickertapeStockImporter: PortfolioImporter = {
       .find(Boolean);
     const headers = rows[headerRow] ?? [];
 
-    const holdings = rows.slice(headerRow + 1).flatMap((row) => {
+    const holdings = rows.slice(headerRow + 1).flatMap((row, index) => {
       const record = objectFromRow(headers, row);
       const symbol = toStringValue(record.security).trim();
-      if (!symbol || symbol.toLowerCase() === "stocks/etfs") return [];
+      if (symbol.toLowerCase() === "stocks/etfs") return [];
 
-      const currentValue =
-        parseNumber(record["current value rs"] ?? record["current value"]) ?? 0;
-      const investedAmount =
-        parseNumber(record["invested value rs"] ?? record["invested value"]) ??
-        0;
+      const invested = record["invested value rs"] ?? record["invested value"];
+      const current = record["current value rs"] ?? record["current value"];
+      const rowNumber = headerRow + index + 2;
+
+      if (
+        !toStringValue(invested).trim() &&
+        !toStringValue(current).trim() &&
+        !toStringValue(record.quantity).trim()
+      )
+        return [];
+      if (!symbol)
+        throw new Error(`Tickertape row ${rowNumber} is missing Security`);
+
+      const currentValue = requiredAmount(current, "Current Value", rowNumber);
+      const investedAmount = requiredAmount(
+        invested,
+        "Invested Value",
+        rowNumber,
+      );
+
       if (currentValue === 0 && investedAmount === 0) return [];
 
       return [
@@ -90,9 +100,8 @@ export const tickertapeStockImporter: PortfolioImporter = {
           },
           {
             quantity: record.quantity,
-            investedAmount:
-              record["invested value rs"] ?? record["invested value"],
-            currentValue: record["current value rs"] ?? record["current value"],
+            investedAmount: invested,
+            currentValue: current,
             pnlAmount: record["p & l rs"] ?? record["p & l"],
           },
         ),
@@ -115,11 +124,7 @@ export const tickertapeMutualFundImporter: PortfolioImporter = {
   sourceType: "tickertape_mutual_fund_csv",
   parserVersion: "tickertape-mf-v1",
   detect(file: ImportFile) {
-    const text = file.content.toString(
-      "utf8",
-      0,
-      Math.min(file.content.length, 2000),
-    );
+    const text = file.content.toString("utf8", 0, 2000);
     const isMutualFund =
       text.includes("https://tickertape.in/portfolio?tab=mfholdings") ||
       (text.includes("Fund Name") &&
@@ -150,10 +155,21 @@ export const tickertapeMutualFundImporter: PortfolioImporter = {
       .find(Boolean);
     const headers = rows[headerRow] ?? [];
 
-    const holdings = rows.slice(headerRow + 1).flatMap((row) => {
+    const holdings = rows.slice(headerRow + 1).flatMap((row, index) => {
       const record = objectFromRow(headers, row);
       const fundName = toStringValue(record["fund name"]).trim();
-      if (!fundName || fundName.toLowerCase() === "total") return [];
+      if (
+        fundName.toLowerCase() === "total" ||
+        row.every((cell) => !cell.trim())
+      )
+        return [];
+
+      const rowNumber = headerRow + index + 2;
+      const invested = record["invested amt rs"] ?? record["invested amt"];
+      const current = record["current value rs"] ?? record["current value"];
+
+      if (!fundName)
+        throw new Error(`Tickertape row ${rowNumber} is missing Fund Name`);
 
       return [
         withSourceDecimals(
@@ -167,12 +183,8 @@ export const tickertapeMutualFundImporter: PortfolioImporter = {
             assetClass: "mutual_fund" as const,
             currency: "INR" as const,
             quantity: parseNumber(record.units),
-            investedAmount: parseRequiredNumber(
-              record["invested amt rs"] ?? record["invested amt"],
-            ),
-            currentValue: parseRequiredNumber(
-              record["current value rs"] ?? record["current value"],
-            ),
+            investedAmount: requiredAmount(invested, "Invested Amt", rowNumber),
+            currentValue: requiredAmount(current, "Current Value", rowNumber),
             pnlAmount: parseNumber(record["p&l rs"] ?? record["p&l"]),
             pnlPercent: parseNumber(record["p&l %"]),
             metadata: {
@@ -189,8 +201,8 @@ export const tickertapeMutualFundImporter: PortfolioImporter = {
           },
           {
             quantity: record.units,
-            investedAmount: record["invested amt rs"] ?? record["invested amt"],
-            currentValue: record["current value rs"] ?? record["current value"],
+            investedAmount: invested,
+            currentValue: current,
             pnlAmount: record["p&l rs"] ?? record["p&l"],
           },
         ),
@@ -208,3 +220,29 @@ export const tickertapeMutualFundImporter: PortfolioImporter = {
     };
   },
 };
+
+function requiredAmount(cell: unknown, field: string, rowNumber: number) {
+  const text = toStringValue(cell).trim();
+  const amount =
+    text.startsWith("(") && text.endsWith(")")
+      ? text.slice(1, -1).trim()
+      : text;
+  // Accept both Indian and international digit grouping before stripping commas.
+  const numeric = amount.replace(/^(?:₹|rs\.?|inr)\s*/i, "");
+  const match = numeric.match(
+    /^[+-]?((?:\d+|\d{1,3}(?:,\d{3})+|\d{1,2}(?:,\d{2})+,\d{3})(?:\.\d*)?|\.\d+)(?:e[+-]?\d+)?$/i,
+  );
+  const value = parseNumber(text);
+
+  if (
+    !match ||
+    value === undefined ||
+    (value === 0 && /[1-9]/.test(match[1] ?? ""))
+  ) {
+    throw new Error(
+      `Tickertape row ${rowNumber} has missing or invalid ${field}`,
+    );
+  }
+
+  return value;
+}

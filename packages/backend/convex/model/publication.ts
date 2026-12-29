@@ -2,6 +2,7 @@ import { ConvexError } from "convex/values";
 import { internal } from "../_generated/api";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx, QueryCtx } from "../_generated/server";
+import { decodeFact } from "./portfolioEncoding";
 import { publicationLimits } from "./publicationStages";
 
 export async function requirePublication(
@@ -51,6 +52,97 @@ export async function isDuplicateImport(
   return duplicate !== null;
 }
 
+export async function importedPosition(
+  ctx: QueryCtx,
+  versionId: Id<"portfolioVersions"> | undefined,
+  positionKey: string,
+) {
+  if (!versionId) return null;
+
+  return ctx.db
+    .query("portfolioPositions")
+    .withIndex("by_versionId_and_positionKey", (q) =>
+      q.eq("versionId", versionId).eq("positionKey", positionKey),
+    )
+    .unique();
+}
+
+export async function policySnapshot(
+  ctx: QueryCtx,
+  householdId: Id<"households">,
+  positionKey: string,
+) {
+  const snapshot = await ctx.db
+    .query("holdingSnapshots")
+    .withIndex("by_householdId_and_positionKey_and_date", (q) =>
+      q.eq("householdId", householdId).eq("positionKey", positionKey),
+    )
+    .order("desc")
+    .first();
+
+  if (!snapshot) return null;
+
+  return {
+    date: snapshot.date,
+    batchId: snapshot.batchId,
+    ...decodeFact(snapshot.factJson),
+  };
+}
+
+export async function requireCurrentPolicySnapshot(
+  ctx: QueryCtx,
+  household: Doc<"households">,
+  positionKey: string,
+) {
+  const position = await importedPosition(
+    ctx,
+    household.activePortfolioVersionId,
+    positionKey,
+  );
+  const snapshot =
+    position?.status === "current"
+      ? await policySnapshot(ctx, household._id, positionKey)
+      : null;
+
+  if (!snapshot) {
+    throw new ConvexError({
+      code: "NOT_FOUND",
+      message:
+        "This imported policy is no longer current. Update it in the source workbook.",
+    });
+  }
+
+  return snapshot;
+}
+
+export async function policyEntryId(
+  ctx: QueryCtx,
+  policy: Doc<"manualPolicies">,
+  snapshot: Awaited<ReturnType<typeof policySnapshot>>,
+) {
+  const { latestBatchId } = policy;
+  if (
+    !policy.importedPositionKey ||
+    !snapshot?.batchId ||
+    !latestBatchId ||
+    latestBatchId === snapshot.batchId
+  ) {
+    return latestBatchId;
+  }
+
+  // A failed attempt and the workbook that replaces it can share a sequence.
+  // A backdated manual edit can also be newer than the displayed snapshot.
+  const attempt = await ctx.db
+    .query("portfolioVersions")
+    .withIndex("by_batchId", (q) => q.eq("batchId", latestBatchId))
+    .order("desc")
+    .first();
+
+  return attempt && attempt.sequence > snapshot.provenance.sequence
+    ? latestBatchId
+    : snapshot.batchId;
+}
+
 export async function commitBatch(
   ctx: MutationCtx,
   batch: Doc<"importBatches">,
@@ -74,20 +166,21 @@ export async function commitBatch(
       digest: version.digest,
     };
   }
-  if (batch.manualPolicyId) {
-    const policy = await ctx.db.get("manualPolicies", batch.manualPolicyId);
 
-    if (
-      !policy ||
+  const policy = batch.manualPolicyId
+    ? await ctx.db.get("manualPolicies", batch.manualPolicyId)
+    : null;
+  if (
+    batch.manualPolicyId &&
+    (!policy ||
       policy.householdId !== batch.householdId ||
-      policy.latestBatchId !== batch._id
-    ) {
-      throw new ConvexError({
-        code: "CONFLICT",
-        message:
-          "This entry has been replaced by a newer value. Open the policy to update it.",
-      });
-    }
+      policy.latestBatchId !== batch._id)
+  ) {
+    throw new ConvexError({
+      code: "CONFLICT",
+      message:
+        "This entry has been replaced by a newer value. Open the policy to update it.",
+    });
   }
 
   if (batch.status === "publishing" && batch.publishingVersionId) {
@@ -129,6 +222,22 @@ export async function commitBatch(
     });
   const household = await ctx.db.get("households", batch.householdId);
   if (!household) throw new ConvexError({ code: "NOT_FOUND" });
+
+  if (policy?.importedPositionKey && batch.publicationAttempt) {
+    const snapshot = await requireCurrentPolicySnapshot(
+      ctx,
+      household,
+      policy.importedPositionKey,
+    );
+
+    if ((await policyEntryId(ctx, policy, snapshot)) !== batch._id) {
+      throw new ConvexError({
+        code: "CONFLICT",
+        message: "This policy has changed. Reload it before saving.",
+      });
+    }
+  }
+
   if (household.publishingVersionId)
     throw new ConvexError({
       code: "PUBLISHING_CONFLICT",

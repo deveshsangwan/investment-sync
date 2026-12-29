@@ -11,7 +11,23 @@ import {
   toPublicHoldingWithInr,
   filterAggregateRowsBySnapshotGroup,
   npsDetailsFromPayload,
+  parseDate,
+  roundMoney,
+  roundPercent,
+  sum,
 } from "./utils";
+
+it("parses stored dates and leaves absent or invalid dates for the caller's fallback", () => {
+  expect(parseDate("2026-06-16")).toEqual(new Date("2026-06-16T00:00:00Z"));
+  expect(parseDate("unavailable")).toBeUndefined();
+  expect(parseDate(null)).toBeUndefined();
+});
+
+it("omits non-finite values and preserves the SQL display rounding policy", () => {
+  expect(sum([1, NaN, -2, Infinity, 4])).toBe(3);
+  expect(roundMoney(10.125)).toBe(10.13);
+  expect(roundPercent(-10.125)).toBe(-10.12);
+});
 
 describe("toPublicHoldingWithInr", () => {
   it("keeps source payload internal", () => {
@@ -109,6 +125,20 @@ describe("convertToInr", () => {
 });
 
 describe("filterAggregateRowsBySnapshotGroup", () => {
+  it("preserves custom fields on projected rows without amounts or instrument IDs", () => {
+    const group = {
+      accountId: "a",
+      currency: "INR",
+      snapshotDate: "2026-06-16",
+    } as const;
+    const filtered = filterAggregateRowsBySnapshotGroup([
+      { ...group, instrumentName: "ABC Summary", sequence: 1 },
+      { ...group, instrumentName: "ABC", sequence: 2 },
+    ]);
+
+    expect(filtered.map((row) => row.sequence)).toEqual([2]);
+  });
+
   it("only suppresses aggregates when details exist in the same snapshot group", () => {
     const rows = [
       snapshotRow({ instrumentName: "ABC" }),

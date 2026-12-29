@@ -18,7 +18,10 @@ import { AcceptInvitation } from "./accept-invitation";
 
 const mocks = vi.hoisted(() => ({
   mutation: vi.fn<(...args: unknown[]) => Promise<null>>(),
-  action: vi.fn<(...args: unknown[]) => Promise<{ token: string }>>(),
+  action:
+    vi.fn<
+      (...args: unknown[]) => Promise<{ token: string; inviteId: string }>
+    >(),
   query: vi.fn<(name: string, args?: unknown) => unknown>(),
 }));
 vi.mock("convex/react", () => ({
@@ -31,15 +34,7 @@ vi.mock("../../app/query-cache-provider", () => ({
     args?: unknown,
   ) => mocks.query(getFunctionName(query), args),
 }));
-vi.mock("../../app/convex-provider", () => ({
-  ConvexSessionGate: ({ children }: { children: React.ReactNode }) => children,
-}));
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: vi.fn() }) }));
-vi.mock("@clerk/nextjs", () => ({
-  useAuth: () => ({ isLoaded: true, isSignedIn: true }),
-  SignInButton: () => null,
-  SignUpButton: () => null,
-}));
 
 // Fake IDs cross the Convex client boundary; no persisted fixture is used.
 const householdId = "fake-household" as Id<"households">;
@@ -62,9 +57,19 @@ const account = {
   isArchived: false,
 };
 
+const invite = {
+  id: "fake-invite",
+  email: "pending@example.invalid",
+  expiresAt: Date.now() + 7 * 24 * 60 * 60 * 1000,
+};
+let pending: (typeof invite)[];
+
 beforeEach(() => {
+  pending = [invite];
   mocks.mutation.mockReset().mockResolvedValue(null);
-  mocks.action.mockReset().mockResolvedValue({ token: "a".repeat(64) });
+  mocks.action
+    .mockReset()
+    .mockResolvedValue({ token: "a".repeat(64), inviteId: invite.id });
   mocks.query.mockReset().mockImplementation((name: string) => {
     const data: Record<string, unknown> = {
       "households:list": [
@@ -84,13 +89,7 @@ beforeEach(() => {
           role: "viewer",
         },
       ],
-      "households:pendingInvites": [
-        {
-          id: "fake-invite",
-          email: "pending@example.invalid",
-          expiresAt: 1900000000000,
-        },
-      ],
+      "households:pendingInvites": pending,
     };
     return data[name];
   });
@@ -103,17 +102,8 @@ afterEach(() => {
 it("lets an owner create a usable link and revoke a pending invitation", async () => {
   render(<HouseholdManagement current={current} />);
   expect(screen.getByText("Active · Viewer")).toBeTruthy();
-  fireEvent.change(screen.getByLabelText("Invitee email"), {
-    target: { value: "invitee@example.invalid" },
-  });
-  fireEvent.click(
-    screen.getByRole("button", { name: "Create invitation link" }),
-  );
-  await waitFor(() =>
-    expect(mocks.action).toHaveBeenCalledWith({
-      email: "invitee@example.invalid",
-    }),
-  );
+  await createLink(invite.email);
+  expect(mocks.action).toHaveBeenCalledWith({ email: invite.email });
   const link =
     await screen.findByLabelText<HTMLInputElement>("Invitation link");
   expect(link.value).toBe(
@@ -125,28 +115,64 @@ it("lets an owner create a usable link and revoke a pending invitation", async (
   );
 });
 
+async function createLink(email: string) {
+  fireEvent.change(screen.getByLabelText("Invitee email"), {
+    target: { value: email },
+  });
+  const create = screen.getByRole("button", { name: "Create invitation link" });
+  await act(async () => {
+    fireEvent.click(create);
+    await mocks.action.mock.results.at(-1)?.value;
+  });
+}
+
 it("keeps a new link visible until its own invitation is revoked", async () => {
-  render(<HouseholdManagement current={current} />);
+  pending = [
+    { ...invite, id: "older", email: "other@example.invalid" },
+    invite,
+  ];
+  const view = render(<HouseholdManagement current={current} />);
 
-  async function createLink(email: string) {
-    fireEvent.change(screen.getByLabelText("Invitee email"), {
-      target: { value: email },
-    });
-    fireEvent.click(
-      screen.getByRole("button", { name: "Create invitation link" }),
-    );
-    await screen.findByLabelText("Invitation link");
-  }
-
-  await createLink("invitee@example.invalid");
-  fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
+  await createLink(invite.email);
+  const [older] = screen.getAllByRole("button", { name: "Revoke" });
+  if (!older) throw new Error("Missing older invite");
+  fireEvent.click(older);
   await screen.findByText("Invitation revoked.");
-  expect(screen.queryByLabelText("Invitation link")).not.toBeNull();
+  expect(screen.getByLabelText("Invitation link")).toBeTruthy();
 
-  await createLink("Pending@example.invalid");
+  pending = [invite];
+  view.rerender(<HouseholdManagement current={current} />);
   fireEvent.click(screen.getByRole("button", { name: "Revoke" }));
-  await screen.findByText("Invitation revoked.");
+  await waitFor(() =>
+    expect(screen.queryByLabelText("Invitation link")).toBeNull(),
+  );
+});
+
+it("only offers the exact pending link, including after replacement for the same email", async () => {
+  pending = [];
+  const view = render(<HouseholdManagement current={current} />);
+  await createLink(invite.email);
   expect(screen.queryByLabelText("Invitation link")).toBeNull();
+
+  pending = [invite];
+  view.rerender(<HouseholdManagement current={current} />);
+  expect(screen.getByRole("button", { name: "Copy link" })).toBeTruthy();
+
+  pending = [{ ...invite, id: "replacement" }];
+  view.rerender(<HouseholdManagement current={current} />);
+  expect(screen.queryByLabelText("Invitation link")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
+});
+
+it("removes a link when another session revokes or accepts it", async () => {
+  const view = render(<HouseholdManagement current={current} />);
+  await createLink(invite.email);
+  expect(screen.getByLabelText("Invitation link")).toBeTruthy();
+
+  pending = [];
+  view.rerender(<HouseholdManagement current={current} />);
+  expect(screen.queryByLabelText("Invitation link")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
 });
 
 it("requires confirmation for removal and typed confirmation before ownership transfer", async () => {
@@ -278,17 +304,19 @@ it("refreshes the pending list at expiry while an owner leaves Settings open", a
       typeof args.now === "number" &&
       args.now < expiresAt
     )
-      return [
-        { id: "expiring-invite", email: "expiring@example.invalid", expiresAt },
-      ];
+      return [{ id: invite.id, email: "expiring@example.invalid", expiresAt }];
     return [];
   });
   render(<HouseholdManagement current={current} />);
+  await createLink("expiring@example.invalid");
   expect(screen.getByText("expiring@example.invalid")).toBeTruthy();
+  expect(screen.getByLabelText("Invitation link")).toBeTruthy();
 
   await act(async () => {
     await vi.advanceTimersByTimeAsync(1000);
   });
   expect(screen.queryByText("expiring@example.invalid")).toBeNull();
+  expect(screen.queryByLabelText("Invitation link")).toBeNull();
+  expect(screen.queryByRole("button", { name: "Copy link" })).toBeNull();
   expect(screen.getByText("No pending invitations.")).toBeTruthy();
 });

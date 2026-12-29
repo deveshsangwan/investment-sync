@@ -8,14 +8,14 @@ import { v } from "convex/values";
 import { z } from "zod";
 import { internal } from "./_generated/api";
 import { internalAction } from "./_generated/server";
-import { digest, utf8Bytes } from "./model/importLimits";
+import { utf8Bytes } from "./model/importLimits";
 import { parseJson } from "./model/migrationValidators";
 import { decodeFact } from "./model/portfolioEncoding";
 import { portfolioLimits } from "./model/portfolioLimits";
 import { projectionRecords } from "./model/publicationProjection";
 import {
   publicationLimits,
-  publicationPayloadChunks,
+  publicationPackets,
 } from "./model/publicationStages";
 
 export const publish = internalAction({
@@ -71,52 +71,21 @@ export const publish = internalAction({
     }
     const publication = buildPortfolioPublication({ existingFacts: facts });
     const records = projectionRecords(publication.projection);
-    const packets = [];
-    for (const stage of [
-      "history",
-      "positions",
-      "scopes",
-      "summary",
-      "assets",
-      "timeline",
-    ] as const) {
-      const chunks = publicationPayloadChunks(
-        records[stage],
-        stage === "scopes"
-          ? records.scopes.map((scope) => scope.historyKeys.length)
-          : undefined,
-      );
-      for (const [index, chunk] of chunks.entries())
-        packets.push({
-          stage,
-          index,
-          ...chunk,
-          bytes: utf8Bytes(chunk.payloadJson),
-          digest: digest(chunk.payloadJson),
-        });
-    }
+    const { packets, manifest } = publicationPackets(records);
     if (packets.length > publicationLimits.receipts)
       throw new Error("Legacy publication exceeds supported receipt capacity");
     await ctx.runMutation(internal.migrationProjectionWorkers.seal, {
       ...versionArgs,
-      manifest: packets.map(({ stage, index, count, bytes, digest }) => ({
-        stage,
-        index,
-        count,
-        bytes,
-        digest,
-      })),
+      manifest,
       publicationDigest: publication.digest,
       factCount: publication.facts.length,
       currentCount: publication.reconciliation.currentCount,
       exitedCount: publication.reconciliation.exitedCount,
     });
-    for (const { stage, index, payloadJson } of packets)
+    for (const packet of packets)
       await ctx.runMutation(internal.migrationProjectionWorkers.stage, {
         ...versionArgs,
-        stage,
-        index,
-        payloadJson,
+        ...packet,
       });
     await ctx.runMutation(
       internal.migrationProjectionWorkers.finalize,

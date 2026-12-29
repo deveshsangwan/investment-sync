@@ -15,6 +15,7 @@ export async function collectLegacyViews(
   householdIds: string[],
   evaluationTime: string,
   holdings: Array<{ id: string; household_id: string }>,
+  schemaVersion: 1 | 2 = 2,
 ) {
   const originalNow = Date.now;
   const originalFetch = globalThis.fetch;
@@ -28,6 +29,7 @@ export async function collectLegacyViews(
     for (const householdId of householdIds) {
       const ctx: PortfolioContext = {
         db,
+        legacySnapshot: schemaVersion === 1,
         auth: { userId: null },
         supabase: createClient<Record<string, unknown>>(
           "http://127.0.0.1:1",

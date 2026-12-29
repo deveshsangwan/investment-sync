@@ -4,15 +4,18 @@ import { convexTest } from "convex-test";
 import { afterEach, expect, it, vi } from "vitest";
 import { api, internal } from "./_generated/api";
 import {
-  chunkRows,
   digest,
   importLimits,
   parseRows,
   utf8Bytes,
 } from "./model/importLimits";
 import { portfolioLimits } from "./model/portfolioLimits";
-import { publicationReadBudget } from "./model/publicationReadBudget";
-import { capacityRows } from "./testing/publicationCapacity";
+import {
+  publicationReadBudget,
+  publicationReadBudgetLimits,
+  requirePublicationReadBudget,
+} from "./model/publicationReadBudget";
+import { capacityRows, storeCapacityRows } from "./testing/publicationCapacity";
 import schema from "./schema";
 import { modules } from "./test.setup";
 
@@ -67,22 +70,7 @@ it("rejects accumulated large metadata before activation while preserving previo
         .collect();
       for (const chunk of chunks)
         await ctx.db.delete("importRowChunks", chunk._id);
-      const manifest = [];
-      for (const [index, rowsJson] of chunkRows(rows).entries()) {
-        const entry = {
-          index,
-          count: parseRows(rowsJson).length,
-          bytes: utf8Bytes(rowsJson),
-          digest: digest(rowsJson),
-        };
-        await ctx.db.insert("importRowChunks", {
-          batchId: prepared.batchId,
-          attempt: 1,
-          rowsJson,
-          ...entry,
-        });
-        manifest.push(entry);
-      }
+      const manifest = await storeCapacityRows(ctx, prepared.batchId, rows);
       await ctx.db.patch("importBatches", prepared.batchId, {
         rowCount: rows.length,
         normalizedBytes: utf8Bytes(JSON.stringify(rows)),
@@ -210,4 +198,26 @@ it("keeps a conservative budget for the unchanged 1348-row import after 2734 his
   const budget = publicationReadBudget(receipts);
   expect(budget.totalBytes).toBeLessThanOrEqual(budget.limitBytes);
   console.info("portfolio.test.capacityReadBudget", JSON.stringify(budget));
+});
+
+it("accepts the exact read budget, counts position headers twice and excludes private facts", () => {
+  const { bytes, documentOverheadBytes, requestOverheadBytes } =
+    publicationReadBudgetLimits;
+  const available = bytes - requestOverheadBytes - 3 * documentOverheadBytes;
+  const receipts = [
+    { stage: "facts", count: 40 },
+    { stage: "positions", count: 1, modelBytesWritten: 100 },
+    { stage: "history", count: 1, modelBytesWritten: available - 200 },
+  ] as const;
+  expect(requirePublicationReadBudget([...receipts])).toMatchObject({
+    documents: 3,
+    totalBytes: bytes,
+  });
+  expect(() =>
+    requirePublicationReadBudget([
+      receipts[0],
+      receipts[1],
+      { ...receipts[2], modelBytesWritten: available - 199 },
+    ]),
+  ).toThrow("public-view read budget");
 });

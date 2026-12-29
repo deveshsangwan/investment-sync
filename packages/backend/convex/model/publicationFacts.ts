@@ -1,5 +1,5 @@
 import type { IdentifiedFact } from "@investment-sync/portfolio-domain";
-import { instrumentKey } from "@investment-sync/portfolio-domain";
+import { accountKey, instrumentKey } from "@investment-sync/portfolio-domain";
 import type { WithoutSystemFields } from "convex/server";
 import type { Doc, Id } from "../_generated/dataModel";
 import type { MutationCtx } from "../_generated/server";
@@ -25,10 +25,7 @@ type ImmutableFactWrite =
 export async function ensureAccount(ctx: MutationCtx, value: AccountWrite) {
   if (
     value.key !==
-    JSON.stringify([
-      value.provider.trim().toLowerCase(),
-      value.name.trim().toLowerCase(),
-    ])
+    accountKey({ provider: value.provider, accountName: value.name })
   )
     throw new Error("Account logical key does not match identity");
   const existing = await ctx.db
@@ -145,16 +142,7 @@ export async function ensureImmutableFact(
     return existing._id;
   }
 
-  switch (input.table) {
-    case "sourceSnapshots":
-      return ctx.db.insert(input.table, input.value);
-    case "holdingSnapshots":
-      return ctx.db.insert(input.table, input.value);
-    case "transactions":
-      return ctx.db.insert(input.table, input.value);
-    case "portfolioValuations":
-      return ctx.db.insert(input.table, input.value);
-  }
+  return ctx.db.insert(input.table, input.value);
 }
 
 export async function persistIdentities(

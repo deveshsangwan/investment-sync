@@ -17,11 +17,8 @@ export default [
   {
     ignores: [
       "node_modules/**",
-      ".next/**",
       "**/.next/**",
-      ".expo/**",
       "**/.expo/**",
-      "dist/**",
       "**/dist/**",
       "coverage/**",
       "**/generated/**",
