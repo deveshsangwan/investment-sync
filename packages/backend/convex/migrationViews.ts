@@ -243,12 +243,31 @@ export const portfolioView = internalQuery({
                 (await assetClassProjection(ctx, active, args.assetClass))
               ).projection
             : emptyProjection();
-          return JSON.stringify(
-            valuePortfolioPublication(named(projection), args.quote, {
+          const detail = valuePortfolioPublication(
+            named(projection),
+            args.quote,
+            {
               view: "assetClassDetail",
               assetClass: args.assetClass,
-            }),
+            },
           );
+          if (args.timelinePolicy === "legacySpot") {
+            // SQL counts only reported profit here. Live summaries also
+            // infer missing profit from the holding's cost and value.
+            let profit = 0;
+            let invested = 0;
+            for (const holding of detail.holdings) {
+              profit += holding.pnlAmountInInr ?? 0;
+              invested += holding.investedAmountInInr;
+            }
+            detail.summary.pnlAmount = Math.round(profit * 100) / 100;
+            detail.summary.pnlPercent =
+              invested === 0
+                ? 0
+                : Math.round((profit / invested) * 100 * 100) / 100;
+          }
+
+          return JSON.stringify(detail);
         }
       }
     } catch (error) {
@@ -280,6 +299,21 @@ function legacyOverview(
   );
   const rate = quote.status === "unavailable" ? undefined : Number(quote.rate);
   const hasValuations = projection.valuations.length > 0;
+
+  // SQL obtains a quote for all retained observations before it joins
+  // declared positions to the reported valuation timeline.
+  if (
+    firstDeclaration &&
+    rate === undefined &&
+    holdings.some(
+      (fact) =>
+        !archived.has(fact.accountKey) &&
+        fact.snapshotDate < firstDeclaration &&
+        fact.row.currency === "USD",
+    )
+  )
+    throw new Error("USD/INR exchange rate is unavailable");
+
   function point(snapshotDate: string, rows: LegacyAmount[]) {
     let invested = 0;
     let current = 0;
